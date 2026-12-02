@@ -18,6 +18,13 @@ type Initial struct {
 	AccessTTL   time.Duration
 }
 
+type RefreshBinding struct {
+	FamilyID      string
+	PresentedHash string
+	ClientID      string
+	Resource      string // Optional for ReadRefreshGrant.
+}
+
 type Rotation struct {
 	FamilyID      string
 	PresentedHash string
@@ -27,12 +34,14 @@ type Rotation struct {
 	Resource      string
 	AccessTTL     time.Duration
 	ReplayGrace   time.Duration
+	PolicyDenied  bool
 }
 
 type Outcome string
 
 const (
 	Rotated         Outcome = "rotated"
+	PolicyRevoked   Outcome = "policy_revoked"
 	Replay          Outcome = "replay"
 	Invalid         Outcome = "invalid"
 	ReplayTolerated Outcome = "replay_tolerated"
@@ -52,7 +61,9 @@ type Result struct {
 type Families interface {
 	CreateFamily(ctx context.Context, initial Initial) error
 	RotateFamily(ctx context.Context, rotation Rotation) (Result, error)
-	BoundResource(ctx context.Context, familyID string) (string, error)
+	// ReadRefreshGrant returns the binding and immutable grant for a verified
+	// current or spent refresh token. An unrecognized request returns nil grant.
+	ReadRefreshGrant(ctx context.Context, binding RefreshBinding) (resource string, grant []byte, err error)
 	ReadAccess(ctx context.Context, fingerprint string) ([]byte, error)
 	FamilyActive(ctx context.Context, familyID string) (bool, error)
 }

@@ -437,3 +437,64 @@ func TestValkeyFamilyStagedReplayGrace(t *testing.T) {
 		t.Fatalf("older predecessor: %+v %v", got, err)
 	}
 }
+
+func TestValkeyFamilyPolicyDenialDuringStaging(t *testing.T) {
+	address := os.Getenv("VALKEY_TEST_ADDR")
+	if address == "" {
+		t.Skip("VALKEY_TEST_ADDR not configured")
+	}
+	store, err := NewStore(config.ValkeyConfig{Mode: "direct", Addr: address, Timeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	id := randomTestFamily(t)
+	current, next, access, nextAccess := randomTestFingerprint(t), randomTestFingerprint(t), randomTestFingerprint(t), randomTestFingerprint(t)
+	keys := []string{familyKey(id), refreshKey(current), refreshKey(next), pendingAccessKey(nextAccess), accessKey(nextAccess)}
+	defer func() {
+		if err := store.client.Del(ctx, append(keys, accessKey(access))...).Err(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := store.CreateFamily(ctx, tokenstate.Initial{
+		FamilyID: id, RefreshHash: current, AccessHash: access, ClientID: "client", Resource: "resource",
+		Grant: []byte("grant"), FamilyTTL: time.Hour, AccessTTL: time.Minute,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := rotateFamilyScript.Run(ctx, store.client, keys,
+		id, current, "client", "resource", next, time.Minute.Milliseconds(), 1, 0, 0).Slice()
+	if err != nil || len(reply) == 0 || reply[0] != int64(1) {
+		t.Fatalf("stage: %v %v", reply, err)
+	}
+
+	for _, presented := range []string{next, randomTestFingerprint(t)} {
+		binding := tokenstate.RefreshBinding{FamilyID: id, PresentedHash: presented, ClientID: "client"}
+		if _, grant, err := store.ReadRefreshGrant(ctx, binding); err != nil || grant != nil {
+			t.Fatalf("unpublished or unknown token matched: %v %v", grant, err)
+		}
+		denial := tokenstate.Rotation{FamilyID: id, PresentedHash: presented, ClientID: "client", Resource: "resource", PolicyDenied: true}
+		if result, err := store.RotateFamily(ctx, denial); err != nil || result.Outcome != tokenstate.Invalid {
+			t.Fatalf("unpublished or unknown token revoked family: %+v %v", result, err)
+		}
+	}
+	bound, grant, err := store.ReadRefreshGrant(ctx, tokenstate.RefreshBinding{FamilyID: id, PresentedHash: current, ClientID: "client"})
+	if err != nil || bound != "resource" || string(grant) != "grant" {
+		t.Fatalf("current token binding: %q %q %v", bound, grant, err)
+	}
+	denial := tokenstate.Rotation{FamilyID: id, PresentedHash: current, ClientID: "client", Resource: bound, PolicyDenied: true}
+	if result, err := store.RotateFamily(ctx, denial); err != nil || result.Outcome != tokenstate.PolicyRevoked {
+		t.Fatalf("policy revocation: %+v %v", result, err)
+	}
+	confirmed, err := confirmRotationScript.Run(ctx, store.client,
+		[]string{keys[0], keys[2], keys[3], keys[4]}, current, next).Int()
+	if err != nil || confirmed != 0 {
+		t.Fatalf("revoked stage published: %d %v", confirmed, err)
+	}
+	if grant, err := store.ReadAccess(ctx, nextAccess); err != nil || grant != nil {
+		t.Fatalf("staged access became visible: %v %v", grant, err)
+	}
+}

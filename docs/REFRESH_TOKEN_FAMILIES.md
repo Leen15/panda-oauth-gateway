@@ -14,7 +14,7 @@ In normal use this is invisible. A client is asked to sign in and consent again 
 | An already-used refresh token was presented outside the grace rules below | The gateway treats it as possible token theft and revokes the whole family, including its access tokens. |
 | A refresh failed with 503 during a Valkey failover or replica problem | The new tokens may or may not have been saved, so the client cannot know which refresh token is current. |
 | Valkey data was lost | All families are gone. |
-| The user is no longer on the route's email allowlist | MCP calls are refused with 403 and refreshes are refused. |
+| The user is no longer on the route's email allowlist | MCP calls are refused with 403. A verified refresh with the current token revokes the family and returns HTTP 400 `invalid_grant`. |
 
 Wrong or random tokens, or a refresh token sent with a different client ID or resource, are simply rejected. They never revoke someone else's family.
 
@@ -55,7 +55,7 @@ For reproducible replay cases use the [Valkey integration tests](DEVELOPMENT.md#
 | An older refresh token is replayed, or the grace window has passed | `invalid_grant`. Every token of that family stops working. |
 | The token endpoint returns 503 `temporarily_unavailable` | Treat the state as unknown and start a fresh authorization. The refresh may already have been saved. |
 
-Issued tokens and replays are logged with the request ID, client ID and user: `oauth_token_issued`, `oauth_token_refreshed`, `oauth_refresh_replay_tolerated` or `oauth_refresh_replay_revoked`.
+Token issuance, replays and policy denials are logged with the request ID, client ID and user: `oauth_token_issued`, `oauth_token_refreshed`, `oauth_refresh_replay_tolerated`, `oauth_refresh_replay_revoked` or `oauth_refresh_policy_denied`.
 
 ## Troubleshooting
 
@@ -84,6 +84,8 @@ The gateway uses refresh-token rotation with reuse detection, as required for pu
 ### Atomic state in Valkey
 
 Each family is a Valkey hash plus fingerprint index keys. Creation and rotation run as Lua scripts, so each step is atomic on the primary.
+
+Before rotating, the gateway reads the grant for the verified refresh fingerprint and checks the current route allowlist. On denial, the mutation rechecks the fingerprint and bindings and revokes the family if the token is still current. Revocation prevents any pending pair from being published. If another rotation has already spent the token, the usual replay rules apply. Storage failures return HTTP 503 `temporarily_unavailable`.
 
 A rotation:
 

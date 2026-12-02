@@ -77,6 +77,10 @@ func (m *Memory) RotateFamily(_ context.Context, item tokenstate.Rotation) (toke
 		f.revoked = true
 		return tokenstate.Result{Outcome: tokenstate.Replay, Grant: append([]byte(nil), f.grant...)}, nil
 	}
+	if item.PolicyDenied {
+		f.revoked = true
+		return tokenstate.Result{Outcome: tokenstate.PolicyRevoked}, nil
+	}
 	if m.lookup[item.NextHash] != "" || m.access[item.AccessHash] != nil {
 		return tokenstate.Result{}, errors.New("duplicate token fingerprint")
 	}
@@ -89,13 +93,16 @@ func (m *Memory) RotateFamily(_ context.Context, item tokenstate.Rotation) (toke
 	return tokenstate.Result{Outcome: tokenstate.Rotated, Grant: append([]byte(nil), f.grant...)}, nil
 }
 
-func (m *Memory) BoundResource(_ context.Context, id string) (string, error) {
+func (m *Memory) ReadRefreshGrant(_ context.Context, binding tokenstate.RefreshBinding) (string, []byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if f := m.families[id]; f != nil && !f.revoked && time.Now().Before(f.expires) {
-		return f.resource, nil
+	f := m.families[binding.FamilyID]
+	if f == nil || f.revoked || !time.Now().Before(f.expires) ||
+		m.lookup[binding.PresentedHash] != binding.FamilyID || f.clientID != binding.ClientID ||
+		(binding.Resource != "" && f.resource != binding.Resource) {
+		return "", nil, nil
 	}
-	return "", nil
+	return f.resource, append([]byte{}, f.grant...), nil
 }
 
 func (m *Memory) ReadAccess(_ context.Context, hash string) ([]byte, error) {
