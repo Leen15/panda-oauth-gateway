@@ -1,0 +1,6 @@
+# Optional disposable local/CI integration overlay.
+# The Valkey port remains bound to loopback and is never published publicly.
+services:
+  valkey:
+    ports:
+      - "127.0.0.1:16379:6379"

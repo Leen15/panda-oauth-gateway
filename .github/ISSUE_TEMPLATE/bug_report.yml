@@ -1,0 +1,55 @@
+name: Bug report
+description: Something does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Remove secrets, tokens, cookies, and personal data from everything you paste.
+        Security vulnerabilities must be reported privately, not here.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Describe the problem and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Release or image tag, for example `0.1.0`, or the commit SHA if you built from source.
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: How do you run it
+      options:
+        - Docker image
+        - Docker Compose
+        - Kubernetes
+        - Built from source
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Valkey version and topology (single node or Sentinel), identity provider, upstream applications, reverse proxy, OS or platform, and anything else relevant.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and configuration
+      description: Relevant log lines and configuration, with secrets removed.
+      render: text

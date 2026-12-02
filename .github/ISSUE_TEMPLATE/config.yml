@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/Leen15/panda-oauth-gateway/security/advisories/new
+    about: Do not open public issues for vulnerabilities. Report them privately, as described in SECURITY.md.
+  - name: Commercial license
+    url: https://github.com/Leen15
+    about: Offering Panda OAuth Gateway as part of a competing commercial product or service requires a commercial license. Contact the maintainer.

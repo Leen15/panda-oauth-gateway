@@ -1,0 +1,127 @@
+# Isolated six-container test topology. Not a production deployment.
+# All ports stay on the private Compose network; no Kubernetes resources.
+name: panda-oauth-sentinel-test
+
+x-valkey-common: &valkey-common
+  image: valkey/valkey:8.1-alpine
+  healthcheck:
+    test: ["CMD", "valkey-cli", "ping"]
+    interval: 2s
+    timeout: 2s
+    retries: 25
+  restart: "no"
+
+x-sentinel-common: &sentinel-common
+  image: valkey/valkey:8.1-alpine
+  entrypoint: ["/bin/sh", "-ec"]
+  command:
+    - |
+      cat > /tmp/sentinel.conf <<EOF
+      port 26379
+      bind 0.0.0.0
+      protected-mode no
+      sentinel resolve-hostnames no
+      sentinel announce-hostnames no
+      sentinel monitor mymaster 172.31.250.11 6379 2
+      sentinel down-after-milliseconds mymaster 2000
+      sentinel failover-timeout mymaster 15000
+      sentinel parallel-syncs mymaster 1
+      EOF
+      printf 'sentinel announce-ip %s\n' "$$SENTINEL_IP" >> /tmp/sentinel.conf
+      exec valkey-server /tmp/sentinel.conf --sentinel
+  healthcheck:
+    test: ["CMD", "valkey-cli", "-p", "26379", "ping"]
+    interval: 2s
+    timeout: 2s
+    retries: 25
+  restart: "no"
+  depends_on:
+    valkey-1: { condition: service_healthy }
+    valkey-2: { condition: service_healthy }
+    valkey-3: { condition: service_healthy }
+
+services:
+  valkey-1:
+    <<: *valkey-common
+    command: ["valkey-server", "--appendonly", "yes", "--protected-mode", "no",
+              "--replica-announce-ip", "172.31.250.11"]
+    volumes: [valkey-1-data:/data]
+    networks:
+      default:
+        ipv4_address: 172.31.250.11
+
+  valkey-2:
+    <<: *valkey-common
+    command: ["valkey-server", "--appendonly", "yes", "--protected-mode", "no",
+              "--replicaof", "172.31.250.11", "6379", "--replica-announce-ip", "172.31.250.12"]
+    volumes: [valkey-2-data:/data]
+    networks:
+      default:
+        ipv4_address: 172.31.250.12
+
+  valkey-3:
+    <<: *valkey-common
+    command: ["valkey-server", "--appendonly", "yes", "--protected-mode", "no",
+              "--replicaof", "172.31.250.11", "6379", "--replica-announce-ip", "172.31.250.13"]
+    volumes: [valkey-3-data:/data]
+    networks:
+      default:
+        ipv4_address: 172.31.250.13
+
+  sentinel-1:
+    <<: *sentinel-common
+    environment: { SENTINEL_IP: "172.31.250.21" }
+    networks:
+      default:
+        ipv4_address: 172.31.250.21
+
+  sentinel-2:
+    <<: *sentinel-common
+    environment: { SENTINEL_IP: "172.31.250.22" }
+    networks:
+      default:
+        ipv4_address: 172.31.250.22
+
+  sentinel-3:
+    <<: *sentinel-common
+    environment: { SENTINEL_IP: "172.31.250.23" }
+    networks:
+      default:
+        ipv4_address: 172.31.250.23
+
+  tester:
+    image: golang:1.26.11-alpine
+    profiles: [test]
+    working_dir: /repo
+    environment:
+      SENTINEL_FAILOVER_TEST: "1"
+      SENTINEL_CONTROL_DIR: /control
+      SENTINEL_ADDRESSES: 172.31.250.21:26379,172.31.250.22:26379,172.31.250.23:26379
+      GOTOOLCHAIN: local
+    volumes:
+      - ./:/repo:ro
+      - ./.tmp/sentinel-test:/control
+    command:
+      - go
+      - test
+      - -count=1
+      - -timeout=240s
+      - -v
+      - ./internal/storage
+      - -run
+      - ^TestSentinelCrashAndReconnect$
+    restart: "no"
+
+networks:
+  default:
+    # Static addresses keep both Valkey replicas and Sentinel peers stable.
+    # Docker may withdraw service DNS records while fault injection stops a
+    # container; announcing/reconnecting via fixed IP avoids DNS dependency.
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
+
+volumes:
+  valkey-1-data:
+  valkey-2-data:
+  valkey-3-data:

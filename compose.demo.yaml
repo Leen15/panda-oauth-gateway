@@ -1,0 +1,10 @@
+# Optional disposable upstream for manual browser OIDC testing.
+# Run: docker compose -f compose.yaml -f compose.demo.yaml up -d --build --wait
+services:
+  demo-app:
+    image: python:3.13-alpine
+    command: ["python", "-m", "http.server", "8080", "--bind", "0.0.0.0"]
+    working_dir: /tmp
+    expose:
+      - "8080"
+    restart: unless-stopped

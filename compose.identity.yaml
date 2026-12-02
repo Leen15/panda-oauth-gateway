@@ -1,0 +1,9 @@
+# Optional development overlay: run only with a locally generated Ed25519 key.
+# docker compose -f compose.yaml -f compose.identity.yaml up -d --build --wait
+services:
+  gateway:
+    environment:
+      GATEWAY_IDENTITY_SIGNING_KEY_FILE: "/run/secrets/panda-identity.pem"
+    volumes:
+      - ./local-secrets/identity-signing-key.pem:/run/secrets/panda-identity.pem:ro
+      - ./config/routes.identity.example.json:/etc/panda/routes.json:ro

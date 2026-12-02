@@ -1,0 +1,116 @@
+name: Go CI
+
+on:
+  pull_request:
+  # main is tested by publish.yml before the image is built
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+      - name: Resolve modules
+        run: go mod tidy
+      - name: Verify committed dependency metadata
+        run: git diff --exit-code -- go.mod go.sum
+      - name: Verify Go formatting
+        run: test -z "$(gofmt -l cmd internal)"
+      - name: Unit and integration tests
+        run: go test ./...
+      - name: Race detection
+        run: go test -race ./...
+      - name: Static analysis
+        run: go vet ./...
+      - name: Build gateway
+        run: go build ./cmd/gateway
+      - name: Validate custom route mount and OAuth issuer Compose settings
+        run: |
+          GATEWAY_PUBLIC_URL=https://auth-staging.example.test GATEWAY_ROUTES_HOST_FILE=./config/routes.local.example.json \
+            docker compose -f compose.yaml config --format json | \
+            python3 -c 'import json, sys; gateway = json.load(sys.stdin)["services"]["gateway"]; assert gateway["environment"]["GATEWAY_PUBLIC_URL"] == "https://auth-staging.example.test"; assert any(volume.get("source", "").endswith("/config/routes.local.example.json") for volume in gateway["volumes"])'
+          docker compose -f compose.yaml -f compose.demo.yaml config --quiet
+      - name: Docker Compose smoke test
+        run: |
+          docker compose -f compose.yaml -f compose.family-test.yaml up -d --build --wait
+          curl --fail --silent --show-error http://127.0.0.1:8080/livez
+          curl --fail --silent --show-error http://127.0.0.1:8080/readyz
+          status=$(curl --silent --output /dev/null --write-out '%{http_code}' -H 'Host: demo.localhost' http://127.0.0.1:8080/)
+          test "$status" = "401"
+      - name: Verify liveness and readiness through Valkey outage and recovery
+        run: |
+          docker compose -f compose.yaml -f compose.family-test.yaml stop valkey
+          for attempt in $(seq 1 15); do
+            ready_status=$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/readyz || true)
+            if [ "$ready_status" = "503" ]; then
+              break
+            fi
+            sleep 1
+          done
+          test "$ready_status" = "503"
+          curl --fail --silent --show-error http://127.0.0.1:8080/livez
+          if docker compose -f compose.yaml -f compose.family-test.yaml exec -T gateway /usr/local/bin/panda-oauth-gateway healthcheck; then
+            echo "Container readiness incorrectly succeeded while Valkey was stopped"
+            exit 1
+          fi
+          docker compose -f compose.yaml -f compose.family-test.yaml start valkey
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8080/readyz >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          curl --fail --silent --show-error http://127.0.0.1:8080/readyz
+          docker compose -f compose.yaml -f compose.family-test.yaml exec -T gateway /usr/local/bin/panda-oauth-gateway healthcheck
+      - name: Atomic Valkey token-family and OAuth rate-limit integration
+        run: VALKEY_TEST_ADDR=127.0.0.1:16379 go test -count=1 -v ./internal/storage -run '^(TestValkeyFamily|TestValkeyReplicaACK|TestValkeyOAuthRateLimit)'
+      - name: Stop Docker Compose
+        if: always()
+        run: docker compose -f compose.yaml -f compose.family-test.yaml down -v
+
+  sentinel-failover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+      - name: Validate isolated Sentinel Compose topology
+        run: |
+          docker compose -f compose.sentinel-test.yaml config --quiet
+          docker compose --profile test -f compose.sentinel-test.yaml config --format json | python3 -c '
+          import json
+          import sys
+          services = json.load(sys.stdin)["services"]
+          expected = {"sentinel-1": "172.31.250.21", "sentinel-2": "172.31.250.22", "sentinel-3": "172.31.250.23"}
+          for name, address in expected.items():
+              assert services[name]["networks"]["default"]["ipv4_address"] == address, name
+              assert services[name]["environment"]["SENTINEL_IP"] == address, name
+          expected_addresses = ",".join(f"{address}:26379" for address in expected.values())
+          assert services["tester"]["environment"]["SENTINEL_ADDRESSES"] == expected_addresses
+          '
+
+      - name: Kill and promote Sentinel primaries during token rotations
+        run: bash scripts/test-sentinel-failover.sh
+      - name: Deny unsafe token rotation during replica and quorum loss
+        run: |
+          # Run the destructive quorum/recovery scenario twice on fresh
+          # disposable clusters to catch restart-related instability.
+          bash scripts/test-sentinel-availability.sh
+          bash scripts/test-sentinel-availability.sh
+      - name: Preserve isolated failover diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sentinel-failover-log
+          path: |
+            .tmp/sentinel-test/test-output.log
+            .tmp/sentinel-availability/test-output.log
+          if-no-files-found: ignore

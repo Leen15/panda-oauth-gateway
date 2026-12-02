@@ -1,0 +1,20 @@
+{
+  "routes": [
+    {
+      "host": "demo.localhost",
+      "path_prefix": "/",
+      "upstream": "http://demo-app:8080",
+      "mode": "browser",
+      "allowed_emails": ["you@example.com"],
+      "preserve_host": false
+    },
+    {
+      "host": "mcp.localhost",
+      "path_prefix": "/mcp/default/",
+      "upstream": "http://mcp-server:8080",
+      "mode": "mcp",
+      "allowed_emails": ["you@example.com"],
+      "mcp_denied_tools": ["delete_all_records", "purge_data"]
+    }
+  ]
+}

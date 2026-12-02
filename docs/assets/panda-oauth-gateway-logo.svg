@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">Panda OAuth Gateway</title>
+  <rect x="1" y="1" width="126" height="126" rx="28" fill="#115e57"/>
+  <path d="M64 17c15 11 31 16 43 19v27c0 25-16 40-43 50C37 103 21 88 21 63V36c12-3 28-8 43-19Z"
+        fill="#17393d" stroke="#a4f5d6" stroke-width="8" stroke-linejoin="round"/>
+  <g transform="translate(64 64) scale(0.79)">
+    <circle cx="-24" cy="-19" r="13" fill="#f6fffb"/>
+    <circle cx="24" cy="-19" r="13" fill="#f6fffb"/>
+    <ellipse rx="36" ry="31" fill="#f6fffb"/>
+    <ellipse cx="-14" cy="-1" rx="8.6" ry="10.9" transform="rotate(22 -14 -1)" fill="#10282d"/>
+    <ellipse cx="14" cy="-1" rx="8.6" ry="10.9" transform="rotate(-22 14 -1)" fill="#10282d"/>
+    <circle cx="-12" cy="-3.6" r="2.1" fill="#f6fffb"/>
+    <circle cx="12" cy="-3.6" r="2.1" fill="#f6fffb"/>
+    <path d="M-5 12H5L0 17Z" fill="#10282d"/>
+  </g>
+</svg>

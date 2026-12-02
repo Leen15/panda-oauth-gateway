@@ -1,0 +1,18 @@
+.env
+.env.*
+!.env.example
+.DS_Store
+.idea/
+.vscode/
+coverage.out
+bin/
+dist/
+
+# Local development signing keys (never commit private keys)
+local-secrets/
+
+# Disposable Sentinel failover test state and diagnostics
+.tmp/
+
+# Local route policy and host configuration (do not commit private hosts/emails)
+config/routes.local.json

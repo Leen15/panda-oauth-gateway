@@ -1,0 +1,41 @@
+name: panda-oauth-gateway
+services:
+  valkey:
+    image: valkey/valkey:8.1-alpine
+    restart: unless-stopped
+    command: ["valkey-server", "--appendonly", "yes"]
+    volumes:
+      - valkey-data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 2s
+      retries: 10
+
+  gateway:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      GATEWAY_LISTEN_ADDR: ":8080"
+      GATEWAY_PUBLIC_URL: "${GATEWAY_PUBLIC_URL:-http://localhost:8080}"
+      GATEWAY_ROUTES_FILE: "/etc/panda/routes.json"
+      VALKEY_MODE: "direct"
+      VALKEY_ADDR: "valkey:6379"
+    volumes:
+      - ${GATEWAY_ROUTES_HOST_FILE:-./config/routes.example.json}:/etc/panda/routes.json:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      valkey:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/panda-oauth-gateway", "healthcheck"]
+      interval: 10s
+      timeout: 6s
+      retries: 3
+
+volumes:
+  valkey-data:
