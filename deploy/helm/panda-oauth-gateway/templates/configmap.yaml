@@ -1,0 +1,11 @@
+{{- if not .Values.routes.existingConfigMap }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "panda-oauth-gateway.routesName" . }}
+  labels:
+    {{- include "panda-oauth-gateway.labels" . | nindent 4 }}
+data:
+  routes.json: |-
+    {{- required "Set routes.json or routes.existingConfigMap" .Values.routes.json | nindent 4 }}
+{{- end }}

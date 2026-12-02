@@ -9,6 +9,43 @@ permissions:
   contents: read
 
 jobs:
+  helm:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.22.1
+      - name: Build locked Helm dependencies
+        run: |
+          helm dependency build deploy/helm/panda-oauth-gateway
+          git diff --exit-code -- deploy/helm/panda-oauth-gateway/Chart.lock
+      - name: Set up yq
+        run: |
+          curl --fail --silent --show-error --location \
+            https://github.com/mikefarah/yq/releases/download/v4.42.1/yq_linux_amd64 \
+            --output "$RUNNER_TEMP/yq"
+          chmod +x "$RUNNER_TEMP/yq"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Lint, render and verify gateway manifests
+        run: |
+          chart=deploy/helm/panda-oauth-gateway
+          app_version=$(yq -r '.appVersion' "$chart/Chart.yaml")
+          for scenario in default minimal external-direct external-sentinel ingress scaled; do
+            args=()
+            if [[ "$scenario" == minimal ]]; then
+              args=(-f "$chart/examples/values-minimal.yaml")
+            elif [[ "$scenario" != default ]]; then
+              args=(-f "$chart/ci/$scenario.yaml")
+            fi
+            manifest="$RUNNER_TEMP/$scenario.yaml"
+            helm lint "$chart" "${args[@]}"
+            helm template demo "$chart" --namespace gateway "${args[@]}" > "$manifest"
+            bash "$chart/ci/verify-render.sh" "$scenario" "$manifest" "$app_version"
+          done
+
   build-and-test:
     runs-on: ubuntu-latest
     steps:

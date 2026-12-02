@@ -1,0 +1,11 @@
+valkey:
+  enabled: false
+externalValkey:
+  mode: direct
+  addr: standalone.example.test:6379
+replicaCount: 1
+podDisruptionBudget:
+  enabled: false
+existingSecret: gateway-test-credentials
+routes:
+  existingConfigMap: gateway-test-routes

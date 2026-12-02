@@ -94,8 +94,12 @@ If the tag does not exist, the command tags the tip of the default branch. For
 an earlier commit on `main`, add `--target <commit-sha>`. The tag push runs CI
 and checks that the commit is reachable from `origin/main`. After CI passes,
 the workflow publishes `X.Y.Z`, `X.Y`, and `latest` images for Linux amd64 and
-arm64. If you push the tag yourself, the workflow creates the GitHub release
-with generated notes after publishing the images.
+arm64. The workflow then packages and publishes the Helm chart to
+`oci://ghcr.io/leen15/charts/panda-oauth-gateway`. Packaging takes both the chart
+version and the default image tag from `X.Y.Z`. The versions in the source
+`Chart.yaml` serve as placeholders for local Helm commands. If you push the tag
+yourself, the workflow creates the GitHub release with generated notes after
+publishing the image and chart.
 
 The `main` and `main-<sha8>` image tags are for development builds.
 

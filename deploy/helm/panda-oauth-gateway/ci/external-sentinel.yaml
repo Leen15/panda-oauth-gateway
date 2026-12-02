@@ -1,0 +1,10 @@
+valkey:
+  enabled: false
+externalValkey:
+  mode: sentinel
+  masterName: external-primary
+  sentinels:
+    - sentinel-0.example.test:26379
+    - sentinel-1.example.test:26379
+    - sentinel-2.example.test:26379
+  sentinelUsername: sentinel-client

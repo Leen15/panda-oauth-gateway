@@ -1,0 +1,21 @@
+Gateway image: {{ .Values.image.repository }}:{{ default .Chart.AppVersion .Values.image.tag }}
+
+Check the gateway probes through a port-forward:
+
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "panda-oauth-gateway.fullname" . }} 8080:{{ .Values.service.port }}
+  curl -fsS http://localhost:8080/livez
+  curl -fsS http://localhost:8080/readyz
+{{- if .Values.ingress.enabled }}
+
+Point DNS for each Ingress host at your ingress controller and verify TLS.
+For Google sign-in, register {{ .Values.env.GATEWAY_PUBLIC_URL }}/auth/callback.
+{{- end }}
+{{- if and .Values.valkey.enabled .Values.valkey.auth.enabled .Values.valkey.auth.usersExistingSecret }}
+{{- $user := index .Values.valkey.auth.aclUsers "default" }}
+
+Valkey startup requires Secret {{ tpl .Values.valkey.auth.usersExistingSecret .Subcharts.valkey }} with key {{ default "default" $user.passwordKey }}.
+{{- end }}
+{{- if and .Values.valkey.enabled .Values.valkey.sentinel.enabled .Values.valkey.sentinel.existingSecret }}
+
+Sentinel startup requires Secret {{ tpl .Values.valkey.sentinel.existingSecret .Subcharts.valkey }} with key {{ .Values.valkey.sentinel.passwordKey }}.
+{{- end }}
