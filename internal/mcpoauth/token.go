@@ -75,13 +75,13 @@ func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 		}
 		resource = s.resource(route)
 	}
-	access, err := random()
-	if err != nil {
-		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
-		return
-	}
 	switch grantType {
 	case "authorization_code":
+		access, err := random()
+		if err != nil {
+			oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
+			return
+		}
 		code := r.PostForm.Get("code")
 		redirect := r.PostForm.Get("redirect_uri")
 		verifier := r.PostForm.Get("code_verifier")
@@ -131,72 +131,79 @@ func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 		s.tokenResponse(w, access, refresh)
 
 	case "refresh_token":
-		presented := r.PostForm.Get("refresh_token")
-		familyID, valid := parseRefreshToken(presented)
-		if !valid {
-			oauthError(w, http.StatusBadRequest, "invalid_grant")
-			return
-		}
-		if resource == "" {
-			bound, err := s.families.BoundResource(r.Context(), familyID)
-			if err != nil {
-				oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
-				return
-			}
-			route, ok := s.findResource(bound)
-			if !ok || s.resource(route) != bound {
-				oauthError(w, http.StatusBadRequest, "invalid_grant")
-				return
-			}
-			resource = bound
-		}
-		next, err := newRefreshToken(familyID)
-		if err != nil {
-			oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
-			return
-		}
-		result, err := s.families.RotateFamily(r.Context(), tokenstate.Rotation{
-			FamilyID: familyID, PresentedHash: fingerprint(presented),
-			NextHash: fingerprint(next), AccessHash: fingerprint(access),
-			ClientID: clientID, Resource: resource, AccessTTL: accessTTL,
-			ReplayGrace: s.refreshReplayGrace,
-		})
-		if err != nil {
-			oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
-			return
-		}
-		if result.Outcome == tokenstate.Replay || result.Outcome == tokenstate.ReplayTolerated {
-			record := grant{ClientID: clientID}
-			var replayGrant grant
-			if json.Unmarshal(result.Grant, &replayGrant) == nil &&
-				replayGrant.FamilyID == familyID && replayGrant.ClientID == clientID && replayGrant.Resource == resource {
-				record.Subject = replayGrant.Subject
-				record.Email = replayGrant.Email
-			}
-			event := "oauth_refresh_replay_revoked"
-			if result.Outcome == tokenstate.ReplayTolerated {
-				event = "oauth_refresh_replay_tolerated"
-			}
-			auditOAuth(w, r, event, record)
-		}
-		if result.Outcome != tokenstate.Rotated {
-			oauthError(w, http.StatusBadRequest, "invalid_grant")
-			return
-		}
-		var record grant
-		if json.Unmarshal(result.Grant, &record) != nil || record.FamilyID != familyID ||
-			record.ClientID != clientID || record.Resource != resource ||
-			!s.validGrant(record) {
-			oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
-			return
-		}
-		s.renewRegistration(w, r, record)
-		auditOAuth(w, r, "oauth_token_refreshed", record)
-		s.tokenResponse(w, access, next)
+		s.refreshToken(w, r, clientID, resource)
 
 	default:
 		oauthError(w, http.StatusBadRequest, "unsupported_grant_type")
 	}
+}
+
+func (s *Server) refreshToken(w http.ResponseWriter, r *http.Request, clientID, resource string) {
+	presented := r.PostForm.Get("refresh_token")
+	familyID, valid := parseRefreshToken(presented)
+	if !valid {
+		oauthError(w, http.StatusBadRequest, "invalid_grant")
+		return
+	}
+	ctx := r.Context()
+	presentedHash := fingerprint(presented)
+	bound, payload, err := s.families.ReadRefreshGrant(ctx, tokenstate.RefreshBinding{
+		FamilyID: familyID, PresentedHash: presentedHash, ClientID: clientID, Resource: resource,
+	})
+	if err != nil {
+		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
+		return
+	}
+	if payload == nil {
+		oauthError(w, http.StatusBadRequest, "invalid_grant")
+		return
+	}
+	var record grant
+	if json.Unmarshal(payload, &record) != nil || record.FamilyID != familyID ||
+		record.ClientID != clientID || record.Resource != bound {
+		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
+		return
+	}
+
+	rotation := tokenstate.Rotation{
+		FamilyID: familyID, PresentedHash: presentedHash, ClientID: clientID, Resource: bound,
+		AccessTTL: accessTTL, ReplayGrace: s.refreshReplayGrace, PolicyDenied: !s.validGrant(record),
+	}
+	var access, next string
+	if rotation.PolicyDenied {
+		auditOAuth(w, r, "oauth_refresh_policy_denied", record)
+	} else {
+		access, err = random()
+		if err != nil {
+			oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
+			return
+		}
+		next, err = newRefreshToken(familyID)
+		if err != nil {
+			oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
+			return
+		}
+		rotation.NextHash = fingerprint(next)
+		rotation.AccessHash = fingerprint(access)
+	}
+	result, err := s.families.RotateFamily(ctx, rotation)
+	if err != nil {
+		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
+		return
+	}
+	switch result.Outcome {
+	case tokenstate.Replay:
+		auditOAuth(w, r, "oauth_refresh_replay_revoked", record)
+	case tokenstate.ReplayTolerated:
+		auditOAuth(w, r, "oauth_refresh_replay_tolerated", record)
+	}
+	if result.Outcome != tokenstate.Rotated || rotation.PolicyDenied {
+		oauthError(w, http.StatusBadRequest, "invalid_grant")
+		return
+	}
+	s.renewRegistration(w, r, record)
+	auditOAuth(w, r, "oauth_token_refreshed", record)
+	s.tokenResponse(w, access, next)
 }
 
 func auditOAuth(w http.ResponseWriter, r *http.Request, event string, record grant) {

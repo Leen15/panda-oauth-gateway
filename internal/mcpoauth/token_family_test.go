@@ -185,6 +185,138 @@ func TestWrongClientAndResourceDoNotRevokeFamily(t *testing.T) {
 	}
 }
 
+func expectInvalidRefresh(t *testing.T, response *httptest.ResponseRecorder) {
+	t.Helper()
+	var body map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusBadRequest || body["error"] != "invalid_grant" ||
+		body["access_token"] != nil || body["refresh_token"] != nil {
+		t.Fatalf("unexpected refresh response: %d %v", response.Code, body)
+	}
+}
+
+type beforeRotation struct {
+	tokenstate.Families
+	run func(tokenstate.Rotation)
+}
+
+func (f beforeRotation) RotateFamily(ctx context.Context, item tokenstate.Rotation) (tokenstate.Result, error) {
+	f.run(item)
+	return f.Families.RotateFamily(ctx, item)
+}
+
+func TestRefreshAfterAllowlistRemoval(t *testing.T) {
+	fixture := newFamilyFixture(t)
+	route := &fixture.server.routes[0]
+	allowed := route.AllowedEmails
+	route.AllowedEmails = nil
+
+	ctx := context.Background()
+	original := fixture.server.families
+	var transitions int
+	fixture.server.families = beforeRotation{Families: original, run: func(item tokenstate.Rotation) {
+		transitions++
+		if !item.PolicyDenied || item.NextHash != "" || item.AccessHash != "" {
+			t.Error("policy denial attempted to rotate credentials")
+		}
+	}}
+
+	wrongClient := fixture
+	wrongClient.clientID = registeredClient(t, fixture.server)
+	wrongResource := fixture
+	wrongResource.resource = "https://app.example.test/mcp"
+	unknown, err := newRefreshToken(fixture.familyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectInvalidRefresh(t, wrongClient.refreshCall(fixture.refresh))
+	expectInvalidRefresh(t, wrongResource.refreshCall(fixture.refresh))
+	expectInvalidRefresh(t, fixture.refreshCall(unknown))
+	expectInvalidRefresh(t, fixture.refreshCall(fixture.familyID))
+	if active, err := original.FamilyActive(ctx, fixture.familyID); err != nil || !active || transitions != 0 {
+		t.Fatalf("invalid requests changed family: active=%v transitions=%d error=%v", active, transitions, err)
+	}
+
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
+	defer slog.SetDefault(previous)
+
+	expectInvalidRefresh(t, fixture.refreshCall(fixture.refresh))
+	expectInvalidRefresh(t, fixture.refreshCall(fixture.refresh))
+	route.AllowedEmails = allowed
+	expectInvalidRefresh(t, fixture.refreshCall(fixture.refresh))
+	if active, err := original.FamilyActive(ctx, fixture.familyID); err != nil || active || transitions != 1 {
+		t.Fatalf("authenticated denial did not revoke family: active=%v transitions=%d error=%v", active, transitions, err)
+	}
+	if fixture.authenticate(fixture.access) == nil {
+		t.Error("revoked access accepted after allowlist was restored")
+	}
+	if logs := output.String(); !strings.Contains(logs, "oauth_refresh_policy_denied") ||
+		strings.Contains(logs, fixture.refresh) || strings.Contains(logs, fixture.access) {
+		t.Error("policy denial audit event missing or contained credentials")
+	}
+}
+
+func TestRefreshPolicyDenialRacingRotationUsesReplayRules(t *testing.T) {
+	for _, grace := range []time.Duration{0, 15 * time.Minute} {
+		t.Run(grace.String(), func(t *testing.T) {
+			fixture := newFamilyFixture(t)
+			fixture.server.refreshReplayGrace = grace
+			fixture.server.routes[0].AllowedEmails = nil
+			original := fixture.server.families
+			fixture.server.families = beforeRotation{Families: original, run: func(item tokenstate.Rotation) {
+				if !item.PolicyDenied {
+					t.Fatal("expected a policy denial")
+				}
+				// Simulate another replica publishing between the policy read and the denial.
+				item.PolicyDenied = false
+				item.NextHash = fingerprint("successor")
+				item.AccessHash = fingerprint("successor access")
+				if result, err := original.RotateFamily(context.Background(), item); err != nil || result.Outcome != tokenstate.Rotated {
+					t.Fatalf("concurrent rotation: %+v %v", result, err)
+				}
+			}}
+			expectInvalidRefresh(t, fixture.refreshCall(fixture.refresh))
+			if active, err := original.FamilyActive(context.Background(), fixture.familyID); err != nil || active != (grace > 0) {
+				t.Fatalf("active=%v with grace %s: %v", active, grace, err)
+			}
+		})
+	}
+}
+
+type failingGrantRead struct {
+	tokenstate.Families
+}
+
+func (f failingGrantRead) ReadRefreshGrant(context.Context, tokenstate.RefreshBinding) (string, []byte, error) {
+	return "", nil, errors.New("simulated primary disconnect")
+}
+
+func TestRefreshPolicyStoreErrors(t *testing.T) {
+	for _, step := range []string{"grant read", "revocation"} {
+		t.Run(step, func(t *testing.T) {
+			fixture := newFamilyFixture(t)
+			fixture.server.routes[0].AllowedEmails = nil
+			original := fixture.server.families
+			if step == "grant read" {
+				fixture.server.families = failingGrantRead{Families: original}
+			} else {
+				fixture.server.families = failingFamilies{Families: original}
+			}
+			response := fixture.refreshCall(fixture.refresh)
+			if response.Code != http.StatusServiceUnavailable ||
+				!strings.Contains(response.Body.String(), "temporarily_unavailable") ||
+				strings.Contains(response.Body.String(), "access_token") ||
+				strings.Contains(response.Body.String(), "refresh_token") {
+				t.Fatalf("unexpected refresh error: %d %s", response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
 type failingFamilies struct {
 	tokenstate.Families
 }

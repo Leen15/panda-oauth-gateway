@@ -27,18 +27,37 @@ redis.call('SET', KEYS[3], ARGV[4], 'PX', ARGV[7])
 return 1
 `)
 
-var rotateFamilyScript = redis.NewScript(`
-if redis.call('GET', KEYS[2]) ~= ARGV[1] then
-  return {0}
+// Both the read and the mutation verify membership, including the exclusion
+// of staged tokens. Rotation checks again on the primary that will write.
+const checkRefreshBinding = `
+local function bound_resource()
+  if redis.call('GET', KEYS[2]) ~= ARGV[1] or
+     redis.call('HGET', KEYS[1], 'status') ~= 'active' or
+     redis.call('HGET', KEYS[1], 'client') ~= ARGV[3] or
+     redis.call('HGET', KEYS[1], 'pending_refresh') == KEYS[2] then
+    return nil
+  end
+  local resource = redis.call('HGET', KEYS[1], 'resource')
+  if resource and (ARGV[4] == '' or resource == ARGV[4]) then
+    return resource
+  end
 end
-if redis.call('EXISTS', KEYS[1]) == 0 then
-  return {0}
+`
+
+var readRefreshGrantScript = redis.NewScript(checkRefreshBinding + `
+local resource = bound_resource()
+if not resource or redis.call('PTTL', KEYS[1]) <= 0 then
+  return {}
 end
-if redis.call('HGET', KEYS[1], 'client') ~= ARGV[3] or
-   redis.call('HGET', KEYS[1], 'resource') ~= ARGV[4] then
-  return {0}
+local grant = redis.call('HGET', KEYS[1], 'grant')
+if not grant then
+  return redis.error_reply('missing OAuth family grant')
 end
-if redis.call('HGET', KEYS[1], 'status') ~= 'active' then
+return {resource, grant}
+`)
+
+var rotateFamilyScript = redis.NewScript(checkRefreshBinding + `
+if not bound_resource() then
   return {0}
 end
 local ttl = redis.call('PTTL', KEYS[1])
@@ -46,9 +65,6 @@ if ttl <= 0 then
   return {0}
 end
 if redis.call('HGET', KEYS[1], 'current') ~= ARGV[2] then
-  if redis.call('HGET', KEYS[1], 'pending_refresh') == KEYS[2] then
-    return {0}
-  end
   -- Only the latest predecessor is eligible; legacy tombstones fail closed.
   local spent_at = tonumber(redis.call('HGET', KEYS[1], 'spent_at'))
   local grace = tonumber(ARGV[8])
@@ -63,6 +79,12 @@ if redis.call('HGET', KEYS[1], 'current') ~= ARGV[2] then
   end
   redis.call('HSET', KEYS[1], 'status', 'revoked')
   return {2, redis.call('HGET', KEYS[1], 'grant') or ''}
+end
+-- A concurrent publication may have spent the token since the policy read.
+-- The replay branch above still governs that case.
+if ARGV[9] == '1' then
+  redis.call('HSET', KEYS[1], 'status', 'revoked')
+  return {5}
 end
 if redis.call('EXISTS', KEYS[3], KEYS[4], KEYS[5]) ~= 0 then
   return {3}
@@ -204,13 +226,13 @@ func (s *Store) CreateFamily(ctx context.Context, initial tokenstate.Initial) er
 }
 
 func (s *Store) RotateFamily(ctx context.Context, item tokenstate.Rotation) (tokenstate.Result, error) {
-	if err := validateFamilyInput(item.FamilyID, item.PresentedHash,
-		item.AccessHash, item.ClientID, item.Resource); err != nil {
-		return tokenstate.Result{}, err
+	if !validFamilyID(item.FamilyID) || !validFingerprint(item.PresentedHash) ||
+		item.ClientID == "" || item.Resource == "" {
+		return tokenstate.Result{}, errors.New("invalid OAuth family key or binding")
 	}
-	if !validFingerprint(item.NextHash) ||
-		item.PresentedHash == item.NextHash || item.NextHash == item.AccessHash ||
-		item.AccessTTL.Milliseconds() < 1 {
+	if !item.PolicyDenied && (!validFingerprint(item.NextHash) || !validFingerprint(item.AccessHash) ||
+		item.PresentedHash == item.NextHash || item.PresentedHash == item.AccessHash ||
+		item.NextHash == item.AccessHash || item.AccessTTL.Milliseconds() < 1) {
 		return tokenstate.Result{}, errors.New("invalid next OAuth token or TTL")
 	}
 	if err := s.requireSentinelQuorum(ctx); err != nil {
@@ -224,16 +246,16 @@ func (s *Store) RotateFamily(ctx context.Context, item tokenstate.Rotation) (tok
 		stage = 1
 		issuedAccess = pendingAccessKey(item.AccessHash)
 	}
-	reply, err := rotateFamilyScript.Run(ctx, connection,
-		[]string{
-			familyKey(item.FamilyID),
-			refreshKey(item.PresentedHash),
-			refreshKey(item.NextHash),
-			issuedAccess,
-			accessKey(item.AccessHash),
-		},
+	keys := []string{familyKey(item.FamilyID), refreshKey(item.PresentedHash)}
+	policyDenied := 0
+	if item.PolicyDenied {
+		policyDenied = 1
+	} else {
+		keys = append(keys, refreshKey(item.NextHash), issuedAccess, accessKey(item.AccessHash))
+	}
+	reply, err := rotateFamilyScript.Run(ctx, connection, keys,
 		item.FamilyID, item.PresentedHash, item.ClientID, item.Resource,
-		item.NextHash, item.AccessTTL.Milliseconds(), stage, item.ReplayGrace.Nanoseconds(),
+		item.NextHash, item.AccessTTL.Milliseconds(), stage, item.ReplayGrace.Nanoseconds(), policyDenied,
 	).Slice()
 	if err != nil {
 		return tokenstate.Result{}, fmt.Errorf("atomic OAuth family rotation: %w", err)
@@ -248,14 +270,17 @@ func (s *Store) RotateFamily(ctx context.Context, item tokenstate.Rotation) (tok
 	switch code {
 	case 0:
 		return tokenstate.Result{Outcome: tokenstate.Invalid}, nil
-	case 2, 4:
-		if code == 2 {
+	case 2, 4, 5:
+		if code != 4 {
 			if err := s.awaitReplication(ctx, connection); err != nil {
 				return tokenstate.Result{}, err
 			}
 			if err := s.requireSentinelQuorum(ctx); err != nil {
 				return tokenstate.Result{}, err
 			}
+		}
+		if code == 5 {
+			return tokenstate.Result{Outcome: tokenstate.PolicyRevoked}, nil
 		}
 		if len(reply) != 2 {
 			return tokenstate.Result{}, errors.New("missing replay grant")
@@ -328,15 +353,26 @@ func (s *Store) awaitReplication(ctx context.Context, connection *redis.Conn) er
 	return nil
 }
 
-func (s *Store) BoundResource(ctx context.Context, familyID string) (string, error) {
-	if !validFamilyID(familyID) {
-		return "", errors.New("invalid OAuth family ID")
+func (s *Store) ReadRefreshGrant(ctx context.Context, binding tokenstate.RefreshBinding) (string, []byte, error) {
+	if !validFamilyID(binding.FamilyID) || !validFingerprint(binding.PresentedHash) ||
+		binding.ClientID == "" {
+		return "", nil, errors.New("invalid OAuth family key or binding")
 	}
-	resource, err := s.client.HGet(ctx, familyKey(familyID), "resource").Result()
-	if errors.Is(err, redis.Nil) {
-		return "", nil
+	reply, err := readRefreshGrantScript.Run(ctx, s.client,
+		[]string{familyKey(binding.FamilyID), refreshKey(binding.PresentedHash)},
+		binding.FamilyID, binding.PresentedHash, binding.ClientID, binding.Resource,
+	).StringSlice()
+	if err != nil {
+		return "", nil, fmt.Errorf("read OAuth refresh grant: %w", err)
 	}
-	return resource, err
+	switch len(reply) {
+	case 0:
+		return "", nil, nil
+	case 2:
+		return reply[0], []byte(reply[1]), nil
+	default:
+		return "", nil, errors.New("invalid OAuth refresh grant reply")
+	}
 }
 
 func (s *Store) ReadAccess(ctx context.Context, fingerprint string) ([]byte, error) {

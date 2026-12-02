@@ -148,7 +148,7 @@ Google needs a single redirect URI for everything: `GATEWAY_PUBLIC_URL/auth/call
 
 - Access and refresh tokens are random opaque strings, not JWTs. Valkey stores only their hashed fingerprints.
 - Each token is bound to one client and one MCP resource; it is rejected on any other MCP route.
-- Emails are checked again on every MCP request, so removing an address from `allowed_emails` (and restarting) cuts off existing tokens.
+- Emails are checked again on every MCP request, so removing an address from `allowed_emails` (and restarting) cuts off existing tokens. A verified refresh with the current token after removal revokes the family and returns HTTP 400 `invalid_grant` without issuing tokens.
 - Client rules are also checked on every request: tokens of a CIMD client outside a newly set domain allowlist, or of a DCR client after DCR is disabled, stop working.
 - The gateway strips the bearer token and its own cookies before forwarding. It can optionally forward a separate [identity JWT](IDENTITY_JWT.md) to the upstream.
 - Cookies are host-only, and `Secure` when the issuer uses HTTPS.
