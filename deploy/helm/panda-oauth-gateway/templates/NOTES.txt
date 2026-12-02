@@ -1,21 +1,52 @@
-Gateway image: {{ .Values.image.repository }}:{{ default .Chart.AppVersion .Values.image.tag }}
+{{- $minGateway := ternary .Values.autoscaling.minReplicas .Values.replicaCount .Values.autoscaling.enabled | int -}}
+{{- $mode := .Values.externalValkey.mode -}}
+{{- $sentinels := len (default (list) .Values.externalValkey.sentinels) -}}
+{{- if .Values.valkey.enabled -}}
+{{- $mode = ternary "sentinel" "direct" .Values.valkey.sentinel.enabled -}}
+{{- $sentinels = int .Values.valkey.sentinel.replicas -}}
+{{- end -}}
+Gateway image {{ .Values.image.repository }}:{{ default .Chart.AppVersion .Values.image.tag }}
+Public origin {{ .Values.env.GATEWAY_PUBLIC_URL }}
+Gateway replicas {{ $minGateway }}{{ if .Values.autoscaling.enabled }} to {{ .Values.autoscaling.maxReplicas }} (HPA){{ end }}
+Valkey {{ ternary "bundled" "external" .Values.valkey.enabled }}, {{ $mode }} mode{{ if eq $mode "sentinel" }}, {{ $sentinels }} Sentinels{{ end }}
+Gateway credentials Secret {{ include "panda-oauth-gateway.secretName" . }}
+Routes ConfigMap {{ include "panda-oauth-gateway.routesName" . }}
 
-Check the gateway probes through a port-forward:
+{{- if and .Values.valkey.enabled .Values.valkey.auth.enabled .Values.valkey.auth.usersExistingSecret }}
+{{- $user := index .Values.valkey.auth.aclUsers "default" }}
+Valkey credentials Secret {{ tpl .Values.valkey.auth.usersExistingSecret .Subcharts.valkey }} (key {{ default "default" $user.passwordKey }})
+{{- end }}
+{{- if and .Values.valkey.enabled .Values.valkey.sentinel.enabled .Values.valkey.sentinel.existingSecret }}
+Sentinel credentials Secret {{ tpl .Values.valkey.sentinel.existingSecret .Subcharts.valkey }} (key {{ .Values.valkey.sentinel.passwordKey }})
+{{- end }}
+{{- if .Values.ingress.enabled }}
+Ingress hosts {{ range $i, $entry := .Values.ingress.hosts }}{{ if $i }}, {{ end }}{{ $entry.host }}{{ end }}. Point DNS at the controller and verify TLS.
+{{- end }}
+For Google sign-in, register {{ .Values.env.GATEWAY_PUBLIC_URL }}/auth/callback.
+{{- if eq $minGateway 1 }}
 
+WARNING: A single gateway replica at minimum can interrupt service during a pod or node outage.
+{{- end }}
+{{- if and .Values.valkey.enabled (not .Values.valkey.replica.enabled) (not .Values.valkey.persistence.enabled) }}
+WARNING: Standalone Valkey has no persistence. Replacing the pod discards sessions and MCP tokens.
+{{- end }}
+{{- if regexMatch "^(main|latest|stable|edge|nightly|rolling|[0-9]+([.][0-9]+)?)$" (default "" .Values.image.tag) }}
+WARNING: The image tag {{ .Values.image.tag }} can change. Pin a release tag for reproducible rollouts.
+{{- end }}
+{{- if and .Values.ingress.enabled (not (trim (default "" .Values.env.GATEWAY_TRUSTED_PROXY_CIDRS))) }}
+WARNING: GATEWAY_TRUSTED_PROXY_CIDRS is empty. Configure the ingress proxy CIDRs so rate limits use client IPs.
+{{- end }}
+{{- if and (eq $mode "sentinel") (lt $sentinels 3) }}
+WARNING: Fewer than three Sentinel endpoints are configured. Use at least three for failover to tolerate losing one Sentinel.
+{{- end }}
+{{- if not .Values.validation.clusterLookups }}
+WARNING: Cluster lookups are disabled. Referenced Secrets and ConfigMaps were not verified.
+{{- end }}
+
+Check pod readiness and rollouts:
+
+  kubectl --namespace {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+  kubectl --namespace {{ .Release.Namespace }} rollout status deployment/{{ include "panda-oauth-gateway.fullname" . }}
   kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "panda-oauth-gateway.fullname" . }} 8080:{{ .Values.service.port }}
   curl -fsS http://localhost:8080/livez
   curl -fsS http://localhost:8080/readyz
-{{- if .Values.ingress.enabled }}
-
-Point DNS for each Ingress host at your ingress controller and verify TLS.
-For Google sign-in, register {{ .Values.env.GATEWAY_PUBLIC_URL }}/auth/callback.
-{{- end }}
-{{- if and .Values.valkey.enabled .Values.valkey.auth.enabled .Values.valkey.auth.usersExistingSecret }}
-{{- $user := index .Values.valkey.auth.aclUsers "default" }}
-
-Valkey startup requires Secret {{ tpl .Values.valkey.auth.usersExistingSecret .Subcharts.valkey }} with key {{ default "default" $user.passwordKey }}.
-{{- end }}
-{{- if and .Values.valkey.enabled .Values.valkey.sentinel.enabled .Values.valkey.sentinel.existingSecret }}
-
-Sentinel startup requires Secret {{ tpl .Values.valkey.sentinel.existingSecret .Subcharts.valkey }} with key {{ .Values.valkey.sentinel.passwordKey }}.
-{{- end }}

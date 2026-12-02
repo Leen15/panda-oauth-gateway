@@ -1,0 +1,491 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Panda OAuth Gateway Helm values",
+  "type": "object",
+  "required": [
+    "replicaCount",
+    "image",
+    "serviceAccount",
+    "containerPort",
+    "service",
+    "ingress",
+    "podDisruptionBudget",
+    "autoscaling",
+    "env",
+    "routes",
+    "validation",
+    "secrets",
+    "externalValkey",
+    "valkey"
+  ],
+  "properties": {
+    "replicaCount": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "image": {
+      "type": "object",
+      "required": [
+        "repository",
+        "pullPolicy"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tag": {
+          "type": "string"
+        },
+        "pullPolicy": {
+          "type": "string",
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "nameOverride": {
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)?$"
+    },
+    "fullnameOverride": {
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)?$"
+    },
+    "serviceAccount": {
+      "type": "object",
+      "required": [
+        "create"
+      ],
+      "properties": {
+        "create": {
+          "type": "boolean"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "annotations": {
+          "$ref": "#/definitions/stringMap"
+        }
+      },
+      "additionalProperties": false
+    },
+    "podAnnotations": {
+      "$ref": "#/definitions/stringMap"
+    },
+    "rolloutRevision": {
+      "type": "string"
+    },
+    "podSecurityContext": {
+      "type": "object"
+    },
+    "securityContext": {
+      "type": "object"
+    },
+    "containerPort": {
+      "$ref": "#/definitions/port"
+    },
+    "service": {
+      "type": "object",
+      "required": [
+        "type",
+        "port"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "ClusterIP",
+            "NodePort",
+            "LoadBalancer"
+          ]
+        },
+        "port": {
+          "$ref": "#/definitions/port"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ingress": {
+      "type": "object",
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "className": {
+          "$ref": "#/definitions/name"
+        },
+        "annotations": {
+          "$ref": "#/definitions/stringMap"
+        },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "host"
+            ],
+            "properties": {
+              "host": {
+                "$ref": "#/definitions/host"
+              },
+              "paths": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "path"
+                  ],
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "pattern": "^/"
+                    },
+                    "pathType": {
+                      "type": "string",
+                      "enum": [
+                        "Prefix",
+                        "Exact",
+                        "ImplementationSpecific"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "tls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "secretName": {
+                "$ref": "#/definitions/name"
+              },
+              "hosts": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/definitions/host"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "podDisruptionBudget": {
+      "type": "object",
+      "required": [
+        "enabled",
+        "minAvailable"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "minAvailable": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "string",
+              "pattern": "^([0-9]|[1-9][0-9]|100)%$"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "autoscaling": {
+      "type": "object",
+      "required": [
+        "enabled",
+        "minReplicas",
+        "maxReplicas",
+        "targetCPUUtilizationPercentage"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "minReplicas": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "maxReplicas": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "targetCPUUtilizationPercentage": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "resources": {
+      "type": "object"
+    },
+    "nodeSelector": {
+      "$ref": "#/definitions/stringMap"
+    },
+    "tolerations": {
+      "$ref": "#/definitions/kubernetesObjects"
+    },
+    "affinity": {
+      "type": "object"
+    },
+    "topologySpreadConstraints": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/kubernetesObjects"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "extraEnv": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"
+          },
+          "value": {
+            "type": "string"
+          },
+          "valueFrom": {
+            "type": "object",
+            "minProperties": 1
+          }
+        },
+        "additionalProperties": false,
+        "not": {
+          "required": [
+            "value",
+            "valueFrom"
+          ]
+        }
+      }
+    },
+    "extraEnvFrom": {
+      "$ref": "#/definitions/kubernetesObjects"
+    },
+    "extraVolumes": {
+      "$ref": "#/definitions/kubernetesObjects"
+    },
+    "extraVolumeMounts": {
+      "$ref": "#/definitions/kubernetesObjects"
+    },
+    "env": {
+      "type": "object",
+      "required": [
+        "GATEWAY_ROUTES_FILE"
+      ],
+      "properties": {
+        "GATEWAY_PUBLIC_URL": {
+          "type": "string"
+        },
+        "GATEWAY_LISTEN_ADDR": {
+          "type": "string"
+        },
+        "GATEWAY_TRUSTED_PROXY_CIDRS": {
+          "type": "string"
+        },
+        "GATEWAY_IDENTITY_SIGNING_KEY_FILE": {
+          "type": "string"
+        },
+        "GATEWAY_IDENTITY_ES256_SIGNING_KEY_FILE": {
+          "type": "string"
+        },
+        "GATEWAY_IDENTITY_ES256_JWKS_PATH": {
+          "type": "string"
+        },
+        "GATEWAY_ROUTES_FILE": {
+          "type": "string",
+          "pattern": "^/.*[^/]$"
+        },
+        "VALKEY_REFRESH_MIN_REPLICA_ACKS": {
+          "type": [
+            "string",
+            "integer"
+          ]
+        }
+      },
+      "additionalProperties": {
+        "type": [
+          "string",
+          "number",
+          "boolean"
+        ]
+      }
+    },
+    "routes": {
+      "type": "object",
+      "properties": {
+        "existingConfigMap": {
+          "$ref": "#/definitions/name"
+        },
+        "json": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "existingSecret": {
+      "$ref": "#/definitions/name"
+    },
+    "validation": {
+      "type": "object",
+      "required": [
+        "clusterLookups"
+      ],
+      "properties": {
+        "clusterLookups": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "externalValkey": {
+      "type": "object",
+      "required": [
+        "mode"
+      ],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "direct",
+            "sentinel"
+          ]
+        },
+        "addr": {
+          "anyOf": [
+            {
+              "const": ""
+            },
+            {
+              "$ref": "#/definitions/endpoint"
+            }
+          ]
+        },
+        "masterName": {
+          "type": "string",
+          "pattern": "^[^\\s,]*$"
+        },
+        "sentinels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/endpoint"
+          },
+          "uniqueItems": true
+        },
+        "sentinelUsername": {
+          "type": "string"
+        },
+        "replicaCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "valkey": {
+      "type": "object",
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": true
+    },
+    "global": {
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "name": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?([.][a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*)?$"
+    },
+    "host": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^([*][.])?[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?([.][a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
+    },
+    "endpoint": {
+      "type": "string",
+      "pattern": "^([a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?[.]?|\\[[0-9a-fA-F:.]+\\]):([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$"
+    },
+    "stringMap": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "kubernetesObjects": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  }
+}

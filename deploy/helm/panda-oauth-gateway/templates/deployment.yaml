@@ -1,4 +1,10 @@
+{{- include "panda-oauth-gateway.validate" . }}
 {{- $env := omit .Values.env "GATEWAY_LISTEN_ADDR" }}
+{{- range .Values.extraEnv }}
+{{- if has .name (list "GATEWAY_IDENTITY_SIGNING_KEY_FILE" "GATEWAY_IDENTITY_ES256_SIGNING_KEY_FILE") }}
+{{- $_ := unset $env .name }}
+{{- end }}
+{{- end }}
 {{- $_ := set $env "GATEWAY_LISTEN_ADDR" (default (printf ":%d" (int .Values.containerPort)) .Values.env.GATEWAY_LISTEN_ADDR) }}
 {{- if or (and .Values.valkey.enabled (not .Values.valkey.sentinel.enabled)) (and (not .Values.valkey.enabled) (eq .Values.externalValkey.mode "direct")) }}
 {{- $_ := set $env "VALKEY_REFRESH_MIN_REPLICA_ACKS" "0" }}

@@ -1,6 +1,46 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ $1 == negative ]]; then
+  chart=$2
+  assert_render_failure() {
+    local name=$1 expected=$2 output
+    shift 2
+    if output=$(helm template demo "$chart" --namespace gateway -f "$chart/ci/values-common.yaml" "$@" 2>&1); then
+      echo "$name: render unexpectedly succeeded" >&2
+      exit 1
+    fi
+    local line
+    while IFS= read -r line; do
+      if [[ $line == *"$expected"* ]]; then
+        printf '%s: %s\n' "$name" "${line#*): }"
+        return
+      fi
+    done <<< "$output"
+    printf '%s: expected "%s", got:\n%s\n' "$name" "$expected" "$output" >&2
+    exit 1
+  }
+
+  assert_render_failure missing-shared-secret 'Set secrets.GATEWAY_SHARED_SECRET' \
+    --set replicaCount=1 --set-string secrets.GATEWAY_SHARED_SECRET=
+  assert_render_failure missing-shared-secret-with-hpa 'requires GATEWAY_SHARED_SECRET because gateway replicaCount or HPA maximum exceeds one' \
+    --set autoscaling.enabled=true,autoscaling.minReplicas=1 \
+    --set-string secrets.GATEWAY_SHARED_SECRET=,env.GATEWAY_IDENTITY_SIGNING_KEY_FILE=/keys/identity.pem
+  assert_render_failure partial-google-credentials 'set both GOOGLE_OIDC_CLIENT_ID and GOOGLE_OIDC_CLIENT_SECRET' \
+    --set-string secrets.GOOGLE_OIDC_CLIENT_ID=render-test-google-only
+  assert_render_failure insecure-public-url 'GATEWAY_PUBLIC_URL must use HTTPS' \
+    --set-string env.GATEWAY_PUBLIC_URL=http://auth.example.test
+  assert_render_failure bad-sentinel-quorum 'valkey.sentinel.quorum must be a majority' \
+    --set valkey.sentinel.replicas=5,valkey.sentinel.quorum=2
+  assert_render_failure external-sentinel-without-endpoints 'Set externalValkey.sentinels to at least one' \
+    --set valkey.enabled=false --set externalValkey.mode=sentinel
+  assert_render_failure ingress-missing-auth-host 'ingress.hosts must include the auth hostname auth.example.test' \
+    --set ingress.enabled=true --set-string 'env.GATEWAY_PUBLIC_URL=https://auth.example.test,ingress.hosts[0].host=app.example.test'
+  assert_render_failure external-replica-acks-too-high 'VALKEY_REFRESH_MIN_REPLICA_ACKS exceeds externalValkey.replicaCount' \
+    -f "$chart/ci/external-sentinel.yaml" --set externalValkey.replicaCount=0
+  exit 0
+fi
+
 scenario=$1
 manifest=$2
 export EXPECTED_APP_VERSION=$3

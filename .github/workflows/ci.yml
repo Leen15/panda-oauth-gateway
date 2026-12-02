@@ -34,17 +34,18 @@ jobs:
           chart=deploy/helm/panda-oauth-gateway
           app_version=$(yq -r '.appVersion' "$chart/Chart.yaml")
           for scenario in default minimal external-direct external-sentinel ingress scaled; do
-            args=()
+            args=(-f "$chart/ci/values-common.yaml")
             if [[ "$scenario" == minimal ]]; then
-              args=(-f "$chart/examples/values-minimal.yaml")
+              args+=(-f "$chart/examples/values-minimal.yaml")
             elif [[ "$scenario" != default ]]; then
-              args=(-f "$chart/ci/$scenario.yaml")
+              args+=(-f "$chart/ci/$scenario.yaml")
             fi
             manifest="$RUNNER_TEMP/$scenario.yaml"
             helm lint "$chart" "${args[@]}"
             helm template demo "$chart" --namespace gateway "${args[@]}" > "$manifest"
             bash "$chart/ci/verify-render.sh" "$scenario" "$manifest" "$app_version"
           done
+          bash "$chart/ci/verify-render.sh" negative "$chart"
 
   build-and-test:
     runs-on: ubuntu-latest

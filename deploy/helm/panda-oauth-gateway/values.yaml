@@ -8,6 +8,9 @@ image:
 imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
+validation:
+  # Live Helm renders verify referenced objects. Client-side renders skip these checks.
+  clusterLookups: true
 
 serviceAccount:
   create: true
@@ -120,6 +123,8 @@ externalValkey:
   masterName: mymaster # VALKEY_MASTER_NAME
   sentinels: [] # VALKEY_SENTINELS, one host:port per Sentinel pod/server
   sentinelUsername: "" # VALKEY_SENTINEL_USERNAME
+  # Required for external Sentinel when replica ACKs are enabled. Exclude the primary.
+  replicaCount: null
 
 # Official Valkey subchart. The default names below select a pre-created Secret
 # named <release>-valkey-credentials with separate data and Sentinel passwords.

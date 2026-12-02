@@ -47,9 +47,6 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- fail "The gateway requires bundled Valkey with valkey.tls.enabled=false" -}}
 {{- end -}}
 {{- if $sentinel.enabled -}}
-{{- if and (ne (toString .Values.env.VALKEY_REFRESH_MIN_REPLICA_ACKS) "") (ge (int .Values.env.VALKEY_REFRESH_MIN_REPLICA_ACKS) (int $valkey.Values.replica.replicas)) -}}
-{{- fail "VALKEY_REFRESH_MIN_REPLICA_ACKS cannot exceed the number of bundled Valkey replicas excluding the primary" -}}
-{{- end -}}
 {{- $statefulSet := include "valkey.sentinel.fullname" $valkey -}}
 {{- $headless := include "valkey.sentinel.headlessServiceName" $valkey -}}
 {{- $endpoints := list -}}
@@ -103,19 +100,14 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
   value: {{ $external.mode | quote }}
 {{- if eq $external.mode "direct" }}
 - name: VALKEY_ADDR
-  value: {{ required "externalValkey.addr is required in direct mode" $external.addr | quote }}
+  value: {{ $external.addr | quote }}
 {{- else if eq $external.mode "sentinel" }}
-{{- if not $external.sentinels }}
-{{- fail "externalValkey.sentinels must list the individual Sentinel endpoints" }}
-{{- end }}
 - name: VALKEY_MASTER_NAME
-  value: {{ required "externalValkey.masterName is required in sentinel mode" $external.masterName | quote }}
+  value: {{ $external.masterName | quote }}
 - name: VALKEY_SENTINELS
   value: {{ join "," $external.sentinels | quote }}
 - name: VALKEY_SENTINEL_USERNAME
-  value: {{ $external.sentinelUsername | quote }}
-{{- else }}
-{{- fail "externalValkey.mode must be direct or sentinel" }}
+  value: {{ default "" $external.sentinelUsername | quote }}
 {{- end }}
 {{- end }}
 {{- end -}}

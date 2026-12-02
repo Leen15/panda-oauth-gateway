@@ -7,5 +7,5 @@ metadata:
     {{- include "panda-oauth-gateway.labels" . | nindent 4 }}
 data:
   routes.json: |-
-    {{- required "Set routes.json or routes.existingConfigMap" .Values.routes.json | nindent 4 }}
+    {{- .Values.routes.json | nindent 4 }}
 {{- end }}
