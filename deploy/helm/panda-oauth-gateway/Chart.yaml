@@ -1,0 +1,17 @@
+apiVersion: v2
+name: panda-oauth-gateway
+description: Google sign-in for private web apps and OAuth for remote MCP servers
+home: https://github.com/Leen15/panda-oauth-gateway
+sources:
+  - https://github.com/Leen15/panda-oauth-gateway
+keywords: [oauth, oidc, proxy, mcp]
+type: application
+# The release workflow replaces both versions when it packages the chart.
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.23.0-0"
+dependencies:
+  - name: valkey
+    version: 1.1.0
+    repository: oci://ghcr.io/valkey-io/valkey-helm
+    condition: valkey.enabled

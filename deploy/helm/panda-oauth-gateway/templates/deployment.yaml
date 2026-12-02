@@ -1,0 +1,134 @@
+{{- include "panda-oauth-gateway.validate" . }}
+{{- $env := omit .Values.env "GATEWAY_LISTEN_ADDR" }}
+{{- range .Values.extraEnv }}
+{{- if has .name (list "GATEWAY_IDENTITY_SIGNING_KEY_FILE" "GATEWAY_IDENTITY_ES256_SIGNING_KEY_FILE") }}
+{{- $_ := unset $env .name }}
+{{- end }}
+{{- end }}
+{{- $_ := set $env "GATEWAY_LISTEN_ADDR" (default (printf ":%d" (int .Values.containerPort)) .Values.env.GATEWAY_LISTEN_ADDR) }}
+{{- if or (and .Values.valkey.enabled (not .Values.valkey.sentinel.enabled)) (and (not .Values.valkey.enabled) (eq .Values.externalValkey.mode "direct")) }}
+{{- $_ := set $env "VALKEY_REFRESH_MIN_REPLICA_ACKS" "0" }}
+{{- end }}
+{{- $valkeyAuth := dict }}
+{{- if .Values.valkey.enabled }}
+{{- $valkeyAuth = dict "users" .Values.valkey.auth "sentinelPassword" .Values.valkey.sentinel.password }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "panda-oauth-gateway.fullname" . }}
+  labels:
+    {{- include "panda-oauth-gateway.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "panda-oauth-gateway.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "panda-oauth-gateway.selectorLabels" . | nindent 8 }}
+      annotations:
+        {{- with .Values.podAnnotations }}
+        {{- toYaml (omit . "checksum/config" "checksum/secret") | nindent 8 }}
+        {{- end }}
+        checksum/config: {{ dict "env" $env "routes" (include (print $.Template.BasePath "/configmap.yaml") .) "revision" .Values.rolloutRevision | toJson | sha256sum }}
+        checksum/secret: {{ dict "gateway" (include (print $.Template.BasePath "/secret.yaml") .) "valkey" $valkeyAuth | toJson | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "panda-oauth-gateway.serviceAccount" . }}
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: gateway
+          image: {{ printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.containerPort }}
+          envFrom:
+            - secretRef:
+                name: {{ include "panda-oauth-gateway.secretName" . }}
+            {{- with .Values.extraEnvFrom }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          env:
+            {{- range $name, $value := $env }}
+            - name: {{ $name }}
+              value: {{ $value | toString | quote }}
+            {{- end }}
+            {{- include "panda-oauth-gateway.valkeyEnv" . | nindent 12 }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- range $name, $settings := dict "startupProbe" (dict "path" "/livez" "period" 2) "livenessProbe" (dict "path" "/livez" "period" 20) "readinessProbe" (dict "path" "/readyz" "period" 5) }}
+          {{ $name }}:
+            httpGet:
+              path: {{ $settings.path }}
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: panda-probe.invalid
+            periodSeconds: {{ $settings.period }}
+            timeoutSeconds: 3
+            {{- if eq $name "startupProbe" }}
+            failureThreshold: 30
+            {{- end }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: routes
+              mountPath: {{ dir .Values.env.GATEWAY_ROUTES_FILE | quote }}
+              readOnly: true
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: routes
+          configMap:
+            name: {{ include "panda-oauth-gateway.routesName" . }}
+            items:
+              - key: routes.json
+                path: {{ base .Values.env.GATEWAY_ROUTES_FILE | quote }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if kindIs "slice" .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- with .Values.topologySpreadConstraints }}
+        {{- toYaml . | nindent 8 }}
+        {{- else }}
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "panda-oauth-gateway.selectorLabels" . | nindent 14 }}
+        {{- end }}
+      {{- end }}

@@ -1,0 +1,3 @@
+secrets:
+  # Test fixture only. This decodes to 32 zero bytes.
+  GATEWAY_SHARED_SECRET: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="

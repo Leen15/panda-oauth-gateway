@@ -1,0 +1,29 @@
+replicaCount: 1
+autoscaling:
+  enabled: false
+resources:
+  requests:
+    cpu: 10m
+    memory: 24Mi
+  limits:
+    cpu: 100m
+    memory: 64Mi
+
+valkey:
+  replica:
+    enabled: false
+  sentinel:
+    enabled: false
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: 100m
+      memory: 96Mi
+  extraConfig: |
+    maxmemory 32mb
+    maxmemory-policy noeviction
+    appendonly yes
+    appendfsync everysec
+    save ""

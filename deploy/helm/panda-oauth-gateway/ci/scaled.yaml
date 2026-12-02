@@ -1,0 +1,18 @@
+replicaCount: 3
+image:
+  tag: "9.8.7"
+resources:
+  requests: {cpu: 23m, memory: 48Mi}
+  limits: {cpu: 250m, memory: 128Mi}
+valkey:
+  replica:
+    replicas: 4
+  resources:
+    requests: {cpu: 31m, memory: 64Mi}
+    limits: {cpu: 300m, memory: 192Mi}
+  sentinel:
+    replicas: 5
+    quorum: 3
+    resources:
+      requests: {cpu: 17m, memory: 24Mi}
+      limits: {cpu: 120m, memory: 80Mi}

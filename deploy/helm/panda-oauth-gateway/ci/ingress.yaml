@@ -1,0 +1,29 @@
+env:
+  GATEWAY_PUBLIC_URL: https://auth.example.test
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    - host: auth.example.test
+    - host: app.example.test
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: example-tls
+      hosts: [auth.example.test, app.example.test]
+autoscaling:
+  enabled: true
+valkey:
+  fullnameOverride: example-store
+  auth:
+    usersExistingSecret: ""
+    aclUsers:
+      default:
+        passwordKey: ""
+        password: render-test-data-only
+  sentinel:
+    existingSecret: ""
+    password: render-test-sentinel-only
+    masterSet: example-primary
+    port: 26380

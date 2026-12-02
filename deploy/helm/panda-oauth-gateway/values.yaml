@@ -1,0 +1,194 @@
+# Fixed gateway pod count (ignored when autoscaling is enabled).
+replicaCount: 2
+image:
+  repository: ghcr.io/leen15/panda-oauth-gateway
+  # Defaults to the release version in Chart.appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+validation:
+  # Live Helm renders verify referenced objects. Client-side renders skip these checks.
+  clusterLookups: true
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+podAnnotations: {}
+# Change after editing an existing ConfigMap, Secret or other external input in place.
+rolloutRevision: ""
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+# Keep the listen port in sync with the Service target and HTTP probes.
+containerPort: 8080
+service:
+  type: ClusterIP
+  port: 8080
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  # Include the central auth host and each protected host. Each host defaults to Prefix /.
+  hosts: []
+  # - host: auth.example.com
+  #   paths:
+  #     - path: /
+  #       pathType: Prefix
+  tls: []
+  # - secretName: gateway-tls
+  #   hosts: [auth.example.com, app.example.com]
+
+podDisruptionBudget:
+  # Rendered only if replicaCount (or autoscaling.minReplicas) is at least 2.
+  enabled: true
+  minAvailable: 1
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 80
+# Gateway container requests and limits.
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    cpu: 500m
+    memory: 200Mi
+nodeSelector: {}
+tolerations: []
+affinity: {}
+# An empty list uses a soft hostname spread across this release's gateway pods.
+# Set this to a list to replace it, or null to disable spreading.
+topologySpreadConstraints: []
+extraEnv: []
+extraEnvFrom: []
+extraVolumes: []
+extraVolumeMounts: []
+
+# Non-secret gateway settings. Values are rendered as strings.
+env:
+  GATEWAY_PUBLIC_URL: http://localhost:8080
+  GATEWAY_LISTEN_ADDR: "" # Defaults to :<containerPort>.
+  GATEWAY_ROUTES_FILE: /etc/panda/routes.json
+  GATEWAY_TRUSTED_PROXY_CIDRS: ""
+  GATEWAY_BROWSER_SESSION_TTL: 8h
+  GATEWAY_IDENTITY_SIGNING_KEY_FILE: ""
+  GATEWAY_IDENTITY_ES256_SIGNING_KEY_FILE: ""
+  GATEWAY_IDENTITY_ES256_JWKS_PATH: ""
+  GATEWAY_STRIP_IDENTITY_HEADERS: ""
+  VALKEY_TIMEOUT: 2s
+  # Empty uses 1 in Sentinel mode. Direct mode always uses 0.
+  # With Sentinel, set no more ACKs than the number of Valkey replicas excluding the primary.
+  VALKEY_REFRESH_MIN_REPLICA_ACKS: ""
+  VALKEY_REFRESH_REPLICA_ACK_TIMEOUT: 500ms
+  MCP_ALLOWED_CLIENT_ID_DOMAINS: ""
+  MCP_DCR_ENABLED: ""
+  MCP_DCR_MAX_REGISTRATIONS: ""
+  MCP_REFRESH_REPLAY_GRACE: 15m
+
+# Inline JSON or an existing ConfigMap with a routes.json key.
+# GATEWAY_ROUTES_HOST_FILE is the Docker Compose equivalent of supplying this file.
+routes:
+  existingConfigMap: ""
+  json: |
+    {"routes": []}
+
+# Existing Secret in the release namespace or data for a chart-created Secret.
+# The VALKEY_* password keys here are used only with external Valkey.
+existingSecret: ""
+secrets:
+  GATEWAY_SHARED_SECRET: ""
+  GOOGLE_OIDC_CLIENT_ID: ""
+  GOOGLE_OIDC_CLIENT_SECRET: ""
+  VALKEY_PASSWORD: ""
+  VALKEY_SENTINEL_PASSWORD: ""
+
+# Used when valkey.enabled is false.
+externalValkey:
+  mode: direct # VALKEY_MODE
+  addr: valkey:6379 # VALKEY_ADDR
+  masterName: mymaster # VALKEY_MASTER_NAME
+  sentinels: [] # VALKEY_SENTINELS, one host:port per Sentinel pod/server
+  sentinelUsername: "" # VALKEY_SENTINEL_USERNAME
+  # Required for external Sentinel when replica ACKs are enabled. Exclude the primary.
+  replicaCount: null
+
+# Official Valkey subchart. The default names below select a pre-created Secret
+# named <release>-valkey-credentials with separate data and Sentinel passwords.
+valkey:
+  enabled: true
+  auth:
+    enabled: true
+    usersExistingSecret: '{{ .Release.Name }}-valkey-credentials'
+    aclUsers:
+      default:
+        permissions: "~* &* +@all"
+        passwordKey: valkey-password
+  persistence:
+    enabled: true
+    size: 1Gi
+  replica:
+    # Set replica.enabled and sentinel.enabled to false for one standalone data pod.
+    enabled: true
+    # Total data pods including the primary, e.g. 3 = 1 primary + 2 replicas.
+    replicas: 3
+  # Requests and limits for each Valkey data container.
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 160Mi
+  extraConfig: |
+    maxmemory 96mb
+    maxmemory-policy noeviction
+    appendonly yes
+    appendfsync everysec
+    save ""
+  podDisruptionBudget:
+    enabled: true
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: ScheduleAnyway
+      labelSelector:
+        matchLabels:
+          app.kubernetes.io/component: valkey
+  sentinel:
+    enabled: true
+    # Independent Sentinel pod count; for 5 pods, set quorum: 3 as well.
+    replicas: 3
+    quorum: 2
+    existingSecret: '{{ .Release.Name }}-valkey-credentials'
+    passwordKey: sentinel-password
+    podDisruptionBudget:
+      enabled: true
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/component: sentinel
+    # Requests and limits for each Sentinel container.
+    resources:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        cpu: 100m
+        memory: 64Mi

@@ -158,6 +158,12 @@ The [full quickstart](docs/QUICKSTART.md) shows how to configure Google sign-in,
 verify MCP discovery, and deploy behind HTTPS. Run `docker compose down` to stop
 the demo and keep the Valkey volume.
 
+## Run on Kubernetes
+
+The [Helm chart](deploy/helm/panda-oauth-gateway/README.md) runs two gateway replicas and Valkey with Sentinel by default. Release tags `vX.Y.Z` publish chart `X.Y.Z` to `oci://ghcr.io/leen15/charts/panda-oauth-gateway`. The chart selects gateway image `X.Y.Z` by default.
+
+The [minimal profile](deploy/helm/panda-oauth-gateway/examples/values-minimal.yaml) runs one gateway and one standalone Valkey pod. The chart also supports external Valkey and TLS ingress for the auth hostname and protected hosts.
+
 ## Configuration
 
 The gateway reads environment variables at startup and loads routes from a JSON file. A minimal browser route that also sends a signed identity JWT (header `X-Gateway-Identity` by default) looks like this:

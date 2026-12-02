@@ -16,3 +16,7 @@ local-secrets/
 
 # Local route policy and host configuration (do not commit private hosts/emails)
 config/routes.local.json
+
+# Downloaded Helm dependencies and private deployment values
+/deploy/helm/*/charts/*.tgz
+/deploy/helm/*/values.local.yaml
