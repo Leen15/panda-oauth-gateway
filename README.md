@@ -82,81 +82,25 @@ Each request is matched to a route by hostname and longest path prefix. Browser 
 
 ## Run with Docker
 
-Save this as `compose.yaml` in an empty directory with Docker Compose available.
-
-```yaml
-services:
-  valkey:
-    image: valkey/valkey:8.1-alpine
-    command: ["valkey-server", "--appendonly", "yes"]
-    volumes:
-      - valkey-data:/data
-    healthcheck:
-      test: ["CMD", "valkey-cli", "ping"]
-      interval: 5s
-      timeout: 2s
-      retries: 10
-
-  gateway:
-    image: ghcr.io/leen15/panda-oauth-gateway:0.1
-    environment:
-      GATEWAY_PUBLIC_URL: "${GATEWAY_PUBLIC_URL:-http://localhost:8080}"
-      GATEWAY_ROUTES_FILE: /etc/panda/routes.json
-      GOOGLE_OIDC_CLIENT_ID: "${GOOGLE_OIDC_CLIENT_ID:-}"
-      GOOGLE_OIDC_CLIENT_SECRET: "${GOOGLE_OIDC_CLIENT_SECRET:-}"
-      VALKEY_MODE: direct
-      VALKEY_ADDR: valkey:6379
-    ports:
-      - "127.0.0.1:8080:8080"
-    volumes:
-      - ./routes.json:/etc/panda/routes.json:ro
-    depends_on:
-      valkey:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "/usr/local/bin/panda-oauth-gateway", "healthcheck"]
-      interval: 5s
-      timeout: 6s
-      retries: 10
-
-  demo-app:
-    image: python:3.13-alpine
-    command: ["python", "-m", "http.server", "8080", "--bind", "0.0.0.0"]
-    working_dir: /tmp
-
-volumes:
-  valkey-data:
-```
-
-Save the following as `routes.json` next to it.
-
-```json
-{
-  "routes": [
-    {
-      "host": "demo.localhost",
-      "path_prefix": "/",
-      "mode": "browser",
-      "upstream": "http://demo-app:8080",
-      "allowed_emails": ["you@example.com"]
-    }
-  ]
-}
-```
+From a checkout, start the [local demo](examples/quickstart/) with Docker Compose:
 
 ```sh
-docker compose up -d --wait
-curl -fsS http://127.0.0.1:8080/livez
+docker compose -f examples/quickstart/compose.yaml up -d --wait --wait-timeout 60
+```
+
+No Google credentials are needed. Check readiness and the protected demo route:
+
+```sh
 curl -fsS http://127.0.0.1:8080/readyz
 curl -i --resolve demo.localhost:8080:127.0.0.1 http://demo.localhost:8080/
 ```
 
-Expect HTTP 200 on both probes and 401 on the demo route. Valkey stores sessions
-and OAuth grants on a named volume. The `main` tags are development builds.
+Expect HTTP 200 from readiness and HTTP 401 from the protected route. The demo
+only listens on loopback. Stop it with
+`docker compose -f examples/quickstart/compose.yaml down`.
 
-The [full quickstart](docs/QUICKSTART.md) shows how to configure Google sign-in,
-verify MCP discovery, and deploy behind HTTPS. Run `docker compose down` to stop
-the demo and keep the Valkey volume.
+The [full quickstart](docs/QUICKSTART.md) shows how to verify forwarding,
+configure Google sign-in, and check MCP discovery.
 
 ## Run on Kubernetes
 

@@ -1,0 +1,11 @@
+{
+  "routes": [
+    {
+      "host": "demo.localhost",
+      "path_prefix": "/",
+      "mode": "browser",
+      "upstream": "http://demo-app:8080",
+      "allowed_emails": ["you@example.com"]
+    }
+  ]
+}

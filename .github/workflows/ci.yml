@@ -114,6 +114,24 @@ jobs:
         if: always()
         run: docker compose -f compose.yaml -f compose.family-test.yaml down -v
 
+  docker-quickstart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+      - name: Start the documented demo
+        run: docker compose -f examples/quickstart/compose.yaml up -d --wait --wait-timeout 60
+      - name: Verify readiness and the protected route
+        run: |
+          curl --fail --silent --show-error http://127.0.0.1:8080/readyz
+          status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --resolve demo.localhost:8080:127.0.0.1 http://demo.localhost:8080/)
+          test "$status" = "401"
+      - name: Stop the demo
+        if: always()
+        run: docker compose -f examples/quickstart/compose.yaml down -v
+
   sentinel-failover:
     runs-on: ubuntu-latest
     timeout-minutes: 15
