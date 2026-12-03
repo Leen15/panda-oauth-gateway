@@ -22,7 +22,7 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
-      - ./routes.json:/etc/panda/routes.json:ro
+      - ./routes.local.json:/etc/panda/routes.json:ro
     depends_on:
       valkey:
         condition: service_healthy

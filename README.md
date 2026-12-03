@@ -82,25 +82,10 @@ Each request is matched to a route by hostname and longest path prefix. Browser 
 
 ## Run with Docker
 
-From a checkout, start the [local demo](examples/quickstart/) with Docker Compose:
-
-```sh
-docker compose -f examples/quickstart/compose.yaml up -d --wait --wait-timeout 60
-```
-
-No Google credentials are needed. Check readiness and the protected demo route:
-
-```sh
-curl -fsS http://127.0.0.1:8080/readyz
-curl -i --resolve demo.localhost:8080:127.0.0.1 http://demo.localhost:8080/
-```
-
-Expect HTTP 200 from readiness and HTTP 401 from the protected route. The demo
-only listens on loopback. Stop it with
-`docker compose -f examples/quickstart/compose.yaml down`.
-
-The [full quickstart](docs/QUICKSTART.md) shows how to verify forwarding,
-configure Google sign-in, and check MCP discovery.
+[Try Google sign-in locally](docs/QUICKSTART.md). The example includes the
+gateway, Valkey, and a private demo app. You'll need a Google OAuth web client
+and an allowed Google account. After signing in, you'll see the demo app
+through the gateway.
 
 ## Run on Kubernetes
 
