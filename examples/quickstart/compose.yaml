@@ -34,7 +34,12 @@ services:
 
   demo-app:
     image: python:3.13-alpine
-    command: ["python", "-m", "http.server", "8080", "--bind", "0.0.0.0"]
+    command:
+      - sh
+      - -c
+      - >-
+        printf '%s\n' 'demo upstream ready' > healthz &&
+        exec python -m http.server 8080 --bind 0.0.0.0
     working_dir: /tmp
 
 volumes:

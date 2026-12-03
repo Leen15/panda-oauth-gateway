@@ -44,6 +44,23 @@ local DNS mappings, add the following to your machine's hosts file. Keep
 To end gateway browser sessions, visit `http://localhost:8080/logout` and
 submit the form. See [Browser sign-in](BROWSER_OIDC.md) for details.
 
+## Compare protected and public requests
+
+With the demo running, make two requests without a browser session:
+
+```sh
+curl -i --resolve demo.localhost:8080:127.0.0.1 \
+  -H 'Accept: application/json' http://demo.localhost:8080/
+curl -i --resolve demo.localhost:8080:127.0.0.1 \
+  http://demo.localhost:8080/healthz
+```
+
+The protected `/` returns `401`. The public `/healthz` returns `200` with
+`demo upstream ready`, served by the private demo app through the gateway.
+Unlike the gateway's own `/readyz`, this checks that it can reach the app.
+Only the exact `/healthz` path is public; the rest still requires sign-in.
+The demo is reachable only from your machine.
+
 ## 2. Check MCP discovery
 
 Add this second object to the `routes` array in `routes.local.json` and set its
