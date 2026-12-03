@@ -1,0 +1,46 @@
+services:
+  valkey:
+    image: valkey/valkey:8.1-alpine
+    command: ["valkey-server", "--appendonly", "yes"]
+    volumes:
+      - valkey-data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 2s
+      retries: 10
+
+  gateway:
+    image: ghcr.io/leen15/panda-oauth-gateway:0.1.1
+    environment:
+      GATEWAY_PUBLIC_URL: "${GATEWAY_PUBLIC_URL:-http://localhost:8080}"
+      GATEWAY_ROUTES_FILE: /etc/panda/routes.json
+      GOOGLE_OIDC_CLIENT_ID: "${GOOGLE_OIDC_CLIENT_ID:-}"
+      GOOGLE_OIDC_CLIENT_SECRET: "${GOOGLE_OIDC_CLIENT_SECRET:-}"
+      VALKEY_MODE: direct
+      VALKEY_ADDR: valkey:6379
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./routes.local.json:/etc/panda/routes.json:ro
+    depends_on:
+      valkey:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/panda-oauth-gateway", "healthcheck"]
+      interval: 5s
+      timeout: 6s
+      retries: 10
+
+  demo-app:
+    image: python:3.13-alpine
+    command:
+      - sh
+      - -c
+      - >-
+        printf '%s\n' 'demo upstream ready' > healthz &&
+        exec python -m http.server 8080 --bind 0.0.0.0
+    working_dir: /tmp
+
+volumes:
+  valkey-data:

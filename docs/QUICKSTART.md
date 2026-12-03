@@ -1,126 +1,69 @@
 # Run the gateway locally and prepare an HTTPS deployment
 
-Start with the included HTTP demo to see where Panda OAuth Gateway sends requests and when it denies access. Then add Google sign-in and check Model Context Protocol (MCP) discovery. Use the HTTPS steps when a remote client needs to reach the gateway from outside your machine.
+Use Google sign-in to open a private demo app through Panda OAuth Gateway.
+You'll need Docker Compose and access to a Google Cloud project where you can
+create an OAuth client. For Kubernetes, use the [Helm chart](../deploy/helm/panda-oauth-gateway/README.md).
 
-## 1. Start the disposable demo
+## 1. Sign in to the demo app
 
-### Run with Docker
+1. Configure your Google Cloud consent screen and create a **Web application**
+   OAuth client. Add your Google account to the test users if required.
+   Register exactly `http://localhost:8080/auth/callback` as an authorized
+   redirect URI. [Google's OAuth setup guide](https://developers.google.com/identity/protocols/oauth2/web-server#creatingcred)
+2. From the repository root, copy the demo settings and routes:
 
-Save this as `compose.yaml` in an empty directory with Docker Compose available.
+   ```sh
+   cd examples/quickstart
+   cp .env.example .env
+   cp routes.example.json routes.local.json
+   ```
 
-```yaml
-services:
-  valkey:
-    image: valkey/valkey:8.1-alpine
-    command: ["valkey-server", "--appendonly", "yes"]
-    volumes:
-      - valkey-data:/data
-    healthcheck:
-      test: ["CMD", "valkey-cli", "ping"]
-      interval: 5s
-      timeout: 2s
-      retries: 10
+3. Set `GOOGLE_OIDC_CLIENT_ID` and `GOOGLE_OIDC_CLIENT_SECRET` in `.env`.
+   In `routes.local.json`, replace `you@example.com` with your lowercase
+   Google account address. Git ignores both local files.
+4. Start the demo from the same directory:
 
-  gateway:
-    image: ghcr.io/leen15/panda-oauth-gateway:0.1
-    environment:
-      GATEWAY_PUBLIC_URL: "${GATEWAY_PUBLIC_URL:-http://localhost:8080}"
-      GATEWAY_ROUTES_FILE: /etc/panda/routes.json
-      GOOGLE_OIDC_CLIENT_ID: "${GOOGLE_OIDC_CLIENT_ID:-}"
-      GOOGLE_OIDC_CLIENT_SECRET: "${GOOGLE_OIDC_CLIENT_SECRET:-}"
-      VALKEY_MODE: direct
-      VALKEY_ADDR: valkey:6379
-    ports:
-      - "127.0.0.1:8080:8080"
-    volumes:
-      - ./routes.json:/etc/panda/routes.json:ro
-    depends_on:
-      valkey:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "/usr/local/bin/panda-oauth-gateway", "healthcheck"]
-      interval: 5s
-      timeout: 6s
-      retries: 10
+   ```sh
+   docker compose up -d --wait --wait-timeout 60
+   ```
 
-  demo-app:
-    image: python:3.13-alpine
-    command: ["python", "-m", "http.server", "8080", "--bind", "0.0.0.0"]
-    working_dir: /tmp
+5. Open **http://demo.localhost:8080/** in a browser. Sign in with the allowed
+   account. After the Google callback, the app opens and shows a directory
+   listing served by the private upstream. To see the access check, sign in
+   from a separate browser profile with a test account that can use the Google
+   OAuth client but isn't in the gateway's allowlist.
 
-volumes:
-  valkey-data:
-```
-
-Save the following as `routes.json` next to it.
-
-```json
-{
-  "routes": [
-    {
-      "host": "demo.localhost",
-      "path_prefix": "/",
-      "mode": "browser",
-      "upstream": "http://demo-app:8080",
-      "allowed_emails": ["you@example.com"]
-    }
-  ]
-}
-```
-
-```sh
-docker compose up -d --wait
-curl -fsS http://127.0.0.1:8080/livez
-curl -fsS http://127.0.0.1:8080/readyz
-curl -i --resolve demo.localhost:8080:127.0.0.1 http://demo.localhost:8080/
-```
-
-Expect HTTP 200 on both probes and 401 on the demo route. Valkey stores sessions
-and OAuth grants on a named volume. The `main` tags are development builds.
-
-### Optional forwarding check without Google
-
-To check the whole proxy path before setting up Google, add this object to the existing `routes` array in `routes.json`. This opens just one loopback demo endpoint. Leave the existing protected route in place.
-
-```json
-{
-  "host": "demo.localhost",
-  "path_prefix": "/healthz",
-  "upstream": "http://demo-app:8080",
-  "mode": "public_health"
-}
-```
-
-```sh
-docker compose exec -T demo-app \
-  sh -c 'printf "demo upstream ready\n" > /tmp/healthz'
-docker compose up -d --force-recreate --wait gateway
-curl -fsS --resolve demo.localhost:8080:127.0.0.1 http://demo.localhost:8080/healthz
-```
-
-Expect `demo upstream ready`, the file contents served by the private demo container through the gateway. The HTTP probe `/readyz` checks Valkey, whereas this request checks forwarding to the upstream. Remove the added route and recreate the gateway to close the exception.
-
-## 2. Sign in to the demo app
-
-1. Configure your Google Cloud consent screen and create a **Web application** OAuth client. Add your Google account to the test users if required. Register exactly `http://localhost:8080/auth/callback` as an authorized redirect URI. [Google's OAuth setup guide](https://developers.google.com/identity/protocols/oauth2/web-server#creatingcred)
-2. Create a private `.env` next to `compose.yaml` and set `GOOGLE_OIDC_CLIENT_ID` and `GOOGLE_OIDC_CLIENT_SECRET`. In `routes.json`, replace the sample `allowed_emails` entry with your lowercase Google account address.
-3. Recreate the gateway to apply the environment and route file.
-
-```sh
-docker compose up -d --force-recreate --wait gateway
-```
-
-Open **http://demo.localhost:8080/** in a browser. The browser goes through `http://localhost:8080/auth/login`, Google, the central callback, and the demo hostname's session endpoint. Expect a directory listing. Try an unlisted test account in a separate browser profile to check the route's denial. To end gateway browser sessions, visit `http://localhost:8080/logout` and submit the form. See [Browser sign-in](BROWSER_OIDC.md).
-
-If your browser needs explicit local DNS mappings, add the following line to your machine's hosts file. Keep `localhost` available for the central callback.
+Only the gateway port is published on loopback. If your browser needs explicit
+local DNS mappings, add the following to your machine's hosts file. Keep
+`localhost` available for the Google callback.
 
 ```text
 127.0.0.1 demo.localhost mcp.localhost
 ```
 
-## 3. Check MCP discovery
+To end gateway browser sessions, visit `http://localhost:8080/logout` and
+submit the form. See [Browser sign-in](BROWSER_OIDC.md) for details.
 
-Add this second object to the `routes` array in `routes.json` and set its
+## Compare protected and public requests
+
+With the demo running, make two requests without a browser session:
+
+```sh
+curl -i --resolve demo.localhost:8080:127.0.0.1 \
+  -H 'Accept: application/json' http://demo.localhost:8080/
+curl -i --resolve demo.localhost:8080:127.0.0.1 \
+  http://demo.localhost:8080/healthz
+```
+
+The protected `/` returns `401`. The public `/healthz` returns `200` with
+`demo upstream ready`, served by the private demo app through the gateway.
+Unlike the gateway's own `/readyz`, this checks that it can reach the app.
+Only the exact `/healthz` path is public; the rest still requires sign-in.
+The demo is reachable only from your machine.
+
+## 2. Check MCP discovery
+
+Add this second object to the `routes` array in `routes.local.json` and set its
 allowlist. With Google configured, the gateway can advertise this resource and
 its authorization server before you deploy the MCP backend.
 
@@ -147,7 +90,7 @@ curl -i --resolve mcp.localhost:8080:127.0.0.1 \
 
 Expect 200 for both documents and 401 for the resource request, with a `WWW-Authenticate: Bearer` challenge pointing at the second document. The issuer is `http://localhost:8080`. The placeholder service `mcp-server:8080` must be replaced with or provided by a reachable MCP upstream for authenticated tool requests. The gateway preserves the request path, so the upstream must serve the configured path.
 
-## 4. Put the gateway behind HTTPS
+## 3. Put the gateway behind HTTPS
 
 For a self-hosted setup, you need DNS and TLS for the authentication hostname and each application hostname, an ingress that preserves the inbound Host, and a private network for the upstreams and Valkey. The names below are placeholders for names you control.
 
@@ -169,7 +112,7 @@ curl -i https://mcp.example.com/mcp/default/
 
 The first response should report the HTTPS issuer. The second should return 401 with an HTTPS metadata URL for the MCP host. In a compatible MCP client, add `https://mcp.example.com/mcp/default/`, complete Google sign-in and consent, then list tools and call a harmless one. The loopback demo can test discovery locally. Use an isolated, remotely reachable HTTPS deployment for remote clients. [MCP OAuth](MCP_OAUTH.md)
 
-## 5. Diagnose and stop the demo
+## 4. Diagnose and stop the demo
 
 ```sh
 docker compose logs --tail=50 gateway
