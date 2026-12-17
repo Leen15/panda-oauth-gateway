@@ -18,7 +18,7 @@ create an OAuth client. For Kubernetes, use the [Helm chart](../deploy/helm/pand
    cp routes.example.json routes.local.json
    ```
 
-3. Set `GOOGLE_OIDC_CLIENT_ID` and `GOOGLE_OIDC_CLIENT_SECRET` in `.env`.
+3. Set `GOOGLE_OIDC_CLIENT_ID` and `GOOGLE_OIDC_CLIENT_SECRET` in `.env`. Generate `GATEWAY_SHARED_SECRET` once with `openssl rand -base64 32` and save it there. The gateway uses it for MCP OAuth when Google credentials are configured.
    In `routes.local.json`, replace `you@example.com` with your lowercase
    Google account address. Git ignores both local files.
 4. Start the demo from the same directory:

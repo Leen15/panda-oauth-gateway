@@ -10,7 +10,8 @@ import (
 func TestCIMDAllowedDomainValidation(t *testing.T) {
 	for _, pattern := range []string{"chatgpt.com", "*.claude.ai", "*.chat.openai.com"} {
 		_, err := New(Config{
-			Issuer: "https://authenticate.example.test", Routes: []routing.Route{
+			SharedSecret: testRefreshSharedSecret,
+			Issuer:       "https://authenticate.example.test", Routes: []routing.Route{
 				{Host: "mcp.example.test", PathPrefix: "/mcp", Upstream: "http://localhost:8888", Mode: "mcp", AllowedEmails: []string{"owner@example.test"}},
 			},
 			Store: newMemoryState(), Families: testutil.New(), Provider: mockGoogle{},
@@ -26,7 +27,8 @@ func TestCIMDAllowedDomainValidation(t *testing.T) {
 		"foo.-bad.com", "127.0.0.1", "*.127.0.0.1",
 	} {
 		_, err := New(Config{
-			Issuer: "https://authenticate.example.test", Routes: []routing.Route{
+			SharedSecret: testRefreshSharedSecret,
+			Issuer:       "https://authenticate.example.test", Routes: []routing.Route{
 				{Host: "mcp.example.test", PathPrefix: "/mcp", Upstream: "http://localhost:8888", Mode: "mcp", AllowedEmails: []string{"owner@example.test"}},
 			},
 			Store: newMemoryState(), Families: testutil.New(), Provider: mockGoogle{},

@@ -131,7 +131,7 @@ Google needs a single redirect URI for everything: `GATEWAY_PUBLIC_URL/auth/call
 7. The gateway applies the `allowed_emails` of the requested MCP route and shows the consent page. The client metadata is resolved again at this point.
 8. On approval it redirects back with a single-use authorization code (valid 2 minutes). On consent denial it redirects back with `error=access_denied`. Both redirects include the issuer in `iss`, and discovery advertises `authorization_response_iss_parameter_supported: true` (RFC 9207). Invalid authorization requests detected before sign-in receive a local OAuth error.
 9. The client exchanges the code with the same `redirect_uri`, `client_id`, `resource` and its PKCE verifier.
-10. The gateway returns an opaque access token (15 minutes) and a refresh token. The refresh-token family expires 30 days after the first approval.
+10. The gateway returns an opaque access token valid for up to 15 minutes and a refresh token. Each consent creates a family with an idle window of `MCP_REFRESH_IDLE_TTL` (default `720h`). Publishing a refresh renews that window without an absolute time limit. See the [upgrade note](REFRESH_TOKEN_FAMILIES.md#upgrade-and-configure-idle-expiry).
 11. Refreshing rotates the refresh token. If `resource` is omitted, the original binding is used. Reusing a spent refresh token revokes the whole family, except for the immediately previous token within `MCP_REFRESH_REPLAY_GRACE` (default `15m`), which still gets `invalid_grant` but revokes nothing. See [refresh-token families](REFRESH_TOKEN_FAMILIES.md).
 
 ### Client authentication
@@ -146,7 +146,7 @@ Google needs a single redirect URI for everything: `GATEWAY_PUBLIC_URL/auth/call
 
 ### Tokens and security properties
 
-- Access and refresh tokens are random opaque strings, not JWTs. Valkey stores only their hashed fingerprints.
+- Clients treat access and refresh tokens as opaque strings. Refresh tokens carry a MAC-authenticated family ID, generation and random nonce. MCP OAuth requires `GATEWAY_SHARED_SECRET` on all replicas. Valkey stores token fingerprints only.
 - Each token is bound to one client and one MCP resource; it is rejected on any other MCP route.
 - Emails are checked again on every MCP request, so removing an address from `allowed_emails` (and restarting) cuts off existing tokens. A verified refresh with the current token after removal revokes the family and returns HTTP 400 `invalid_grant` without issuing tokens.
 - Client rules are also checked on every request: tokens of a CIMD client outside a newly set domain allowlist, or of a DCR client after DCR is disabled, stop working.
@@ -166,7 +166,7 @@ Counters are per minute, stored in Valkey and shared by all replicas.
 
 `MCP_DCR_MAX_REGISTRATIONS` sets the number of active dynamic registrations the gateway can admit across replicas sharing a Valkey store. It accepts a positive 32-bit integer and defaults to `10000`. Expiration frees a slot, and a successful token exchange renews the registration and its slot. Registrations created before the cap was introduced keep their normal lifetime and renewal behavior and are exempt from the cap. A full cap returns HTTP 429 with `temporarily_unavailable` for new registrations.
 
-Over the limit: `429` with `Retry-After`. If Valkey is unavailable the limiter fails closed with `503`. Set `GATEWAY_TRUSTED_PROXY_CIDRS` to your ingress addresses so the real client IP is used.
+Refresh tokens with an unsupported format or invalid MAC are rejected before Valkey access. Over the limit: `429` with `Retry-After`. If Valkey is unavailable the limiter fails closed with `503`. Set `GATEWAY_TRUSTED_PROXY_CIDRS` to your ingress addresses so the real client IP is used.
 
 ### Standards
 

@@ -30,10 +30,11 @@ Add these to the gateway's private environment (`.env` with Compose, a Secret on
 GATEWAY_PUBLIC_URL=https://auth.example.com
 GOOGLE_OIDC_CLIENT_ID=1234567890-abc.apps.googleusercontent.com
 GOOGLE_OIDC_CLIENT_SECRET=replace-with-your-client-secret
+GATEWAY_SHARED_SECRET=<value generated once with openssl rand -base64 32>
 GATEWAY_BROWSER_SESSION_TTL=8h
 ```
 
-- Set both Google variables or neither. Setting only one fails startup. With neither, browser sign-in and MCP OAuth are off and protected routes always return `401`.
+- Set both Google variables or neither. Setting only one fails startup. With neither, browser sign-in and MCP OAuth are off and protected routes always return `401`. With both configured, supply `GATEWAY_SHARED_SECRET` for MCP OAuth.
 - `GATEWAY_PUBLIC_URL` is the origin only: scheme, host and optional port, no path, no trailing slash.
 - Every replica needs the same values, the same route file and the same Valkey.
 

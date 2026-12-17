@@ -76,7 +76,7 @@ Details: [MCP OAuth](MCP_OAUTH.md), [tool policy](MCP_TOOL_POLICY.md), [refresh-
 | MCP authorization codes (single use) | 2 minutes |
 | Dynamically registered MCP clients | 90 days without a successful token exchange or refresh |
 | MCP access tokens | Up to 15 minutes |
-| MCP refresh-token families | 30 days from the first authorization |
+| MCP refresh-token families | Idle timeout, `MCP_REFRESH_IDLE_TTL` (default 30 days), renewed at refresh publication |
 | Rate-limit counters | Short windows |
 
 Access tokens, refresh tokens, authorization codes and browser session IDs are stored only as hashes. Losing Valkey signs everyone out and forces MCP clients to reauthorize. Restoring an old backup can bring back revoked credentials, so prefer starting empty.

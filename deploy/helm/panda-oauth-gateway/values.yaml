@@ -98,6 +98,7 @@ env:
   MCP_DCR_ENABLED: ""
   MCP_DCR_MAX_REGISTRATIONS: ""
   MCP_REFRESH_REPLAY_GRACE: 15m
+  MCP_REFRESH_IDLE_TTL: 720h
 
 # Inline JSON or an existing ConfigMap with a routes.json key.
 # GATEWAY_ROUTES_HOST_FILE is the Docker Compose equivalent of supplying this file.

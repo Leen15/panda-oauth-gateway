@@ -98,8 +98,8 @@ func TestCIMDAuthorizationCodeAndRefresh(t *testing.T) {
 	if err := json.Unmarshal(token.Body.Bytes(), &issued); err != nil {
 		t.Fatal(err)
 	}
-	_, validRefresh := parseRefreshToken(issued.Refresh)
-	if !secret(issued.Access) || !validRefresh {
+	_, generation, validRefresh := server.verifyRefreshToken(issued.Refresh)
+	if !secret(issued.Access) || !validRefresh || generation != 1 {
 		t.Fatalf("invalid CIMD tokens: %+v err=%v", issued, err)
 	}
 	assertionRefresh := call(t, server.Token, http.MethodPost, "https://authenticate.example.test/oauth/token", url.Values{

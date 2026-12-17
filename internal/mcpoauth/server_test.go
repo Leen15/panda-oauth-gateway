@@ -72,13 +72,17 @@ func (mockGoogle) Exchange(_ context.Context, code, verifier, nonce string) (bro
 	return browser.Identity{Subject: "google-sub", Email: "owner@example.test"}, nil
 }
 
+// Shared across fixtures that exercise MCP OAuth in this package.
+const testRefreshSharedSecret = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
+
 func testServer(t *testing.T) *Server {
 	t.Helper()
 	s, err := New(Config{
-		Issuer:   "https://authenticate.example.test",
-		Store:    newMemoryState(),
-		Families: testutil.New(),
-		Provider: mockGoogle{},
+		Issuer:       "https://authenticate.example.test",
+		SharedSecret: testRefreshSharedSecret,
+		Store:        newMemoryState(),
+		Families:     testutil.New(),
+		Provider:     mockGoogle{},
 		Routes: []routing.Route{
 			{Host: "mcp.example.test", PathPrefix: "/mcp/default/", Upstream: "http://localhost:8888", Mode: "mcp", AllowedEmails: []string{"owner@example.test"}},
 			{Host: "app.example.test", PathPrefix: "/mcp", Upstream: "http://localhost:9090", Mode: "mcp", AllowedEmails: []string{"owner@example.test"}},
@@ -241,7 +245,7 @@ func TestOAuthCodeConsentRefreshAndAudience(t *testing.T) {
 	if err := json.Unmarshal(token.Body.Bytes(), &credentials); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := parseRefreshToken(credentials.Refresh); !secret(credentials.Access) || !ok {
+	if _, generation, ok := s.verifyRefreshToken(credentials.Refresh); !secret(credentials.Access) || !ok || generation != 1 {
 		t.Fatal("invalid issued credentials")
 	}
 	mcpRequest := httptest.NewRequest("POST", resource, nil)

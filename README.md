@@ -119,7 +119,7 @@ The variables you will always set:
 | `GATEWAY_PUBLIC_URL` | Public origin of the gateway; Google redirects to `<url>/auth/callback` |
 | `GATEWAY_ROUTES_FILE` | Path to the JSON routes file |
 | `GOOGLE_OIDC_CLIENT_ID`, `GOOGLE_OIDC_CLIENT_SECRET` | Google OAuth web client |
-| `GATEWAY_SHARED_SECRET` | Base64 32-byte secret shared by all replicas |
+| `GATEWAY_SHARED_SECRET` | Base64 32-byte secret shared by all replicas, required for MCP OAuth |
 | `VALKEY_MODE`, `VALKEY_ADDR` | Valkey connection (`direct` or `sentinel`) |
 | `GATEWAY_TRUSTED_PROXY_CIDRS` | Your ingress addresses, so client IPs are read correctly |
 

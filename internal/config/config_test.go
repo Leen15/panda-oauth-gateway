@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -209,5 +210,50 @@ func TestBrowserSessionTTLConfig(t *testing.T) {
 				t.Fatalf("TTL=%v, want %v", cfg.BrowserSessionTTL, tc.want)
 			}
 		})
+	}
+}
+
+func TestRefreshIdleConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name, ttl string
+		wantTTL   time.Duration
+		invalid   bool
+	}{
+		{name: "default", wantTTL: 720 * time.Hour},
+		{name: "custom", ttl: "48h", wantTTL: 48 * time.Hour},
+		{name: "millisecond resolution", ttl: "2500us", wantTTL: 2 * time.Millisecond},
+		{name: "zero", ttl: "0", invalid: true},
+		{name: "negative", ttl: "-1h", invalid: true},
+		{name: "below minimum", ttl: "999us", invalid: true},
+		{name: "invalid duration", ttl: "30d", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MCP_REFRESH_IDLE_TTL", tc.ttl)
+			cfg, err := FromEnv()
+			if (err != nil) != tc.invalid {
+				t.Fatalf("unexpected configuration result: %v", err)
+			}
+			if !tc.invalid && cfg.MCPRefreshIdleTTL != tc.wantTTL {
+				t.Fatalf("idle TTL = %v, want %v", cfg.MCPRefreshIdleTTL, tc.wantTTL)
+			}
+		})
+	}
+}
+
+func TestMCPRefreshRequiresSharedSecretWhenEnabled(t *testing.T) {
+	t.Setenv("GOOGLE_OIDC_CLIENT_ID", "")
+	t.Setenv("GOOGLE_OIDC_CLIENT_SECRET", "")
+	t.Setenv("GATEWAY_SHARED_SECRET", "")
+	if _, err := FromEnv(); err != nil {
+		t.Fatalf("MCP OAuth disabled: %v", err)
+	}
+	t.Setenv("GOOGLE_OIDC_CLIENT_ID", "test-client")
+	t.Setenv("GOOGLE_OIDC_CLIENT_SECRET", "test-oidc-secret")
+	if _, err := FromEnv(); err == nil || !strings.Contains(err.Error(), "GATEWAY_SHARED_SECRET is required when MCP OAuth is enabled") {
+		t.Fatalf("expected explicit missing shared secret error, got %v", err)
+	}
+	t.Setenv("GATEWAY_SHARED_SECRET", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	if _, err := FromEnv(); err != nil {
+		t.Fatalf("MCP OAuth with shared secret: %v", err)
 	}
 }

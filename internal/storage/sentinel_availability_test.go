@@ -65,7 +65,7 @@ func TestSentinelAvailabilityRecovery(t *testing.T) {
 		t.Helper()
 		next := randomTestFingerprint(t)
 		return tokenstate.Rotation{
-			FamilyID: family, PresentedHash: current, NextHash: next,
+			FamilyID: family, Generation: 1, PresentedHash: current, NextHash: next,
 			AccessHash: randomTestFingerprint(t), ClientID: clientID,
 			Resource: resource, AccessTTL: 4 * time.Minute,
 		}, next
@@ -76,6 +76,15 @@ func TestSentinelAvailabilityRecovery(t *testing.T) {
 	waitSentinelSignal(t, dir, "availability-replica-stopped", 40*time.Second)
 	waitSentinelConnectedReplicas(t, strict, 1, 35*time.Second)
 
+	familyExpiry := func(id string) time.Duration {
+		t.Helper()
+		expiry, err := strict.client.PExpireTime(context.Background(), familyKey(id)).Result()
+		if err != nil || expiry <= 0 {
+			t.Fatalf("read family expiry: %v %v", expiry, err)
+		}
+		return expiry
+	}
+	beforeFailedStage := familyExpiry(family)
 	rotation, _ := newRotation(family, refresh)
 	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
 	outcome, rotateErr := strict.RotateFamily(ctx, rotation)
@@ -88,8 +97,11 @@ func TestSentinelAvailabilityRecovery(t *testing.T) {
 		t.Fatalf("unconfirmed access became usable: %s %v", stored, err)
 	}
 	current, err := strict.client.HGet(context.Background(), familyKey(family), "current").Result()
-	if err != nil || current != refresh {
-		t.Fatalf("failed staging spent the presented refresh token: %s %v", current, err)
+	if err != nil || current != familyFingerprint(refresh) {
+		t.Fatalf("failed staging spent the presented refresh token: %v", err)
+	}
+	if familyExpiry(family) != beforeFailedStage {
+		t.Fatal("failed staging renewed the idle window")
 	}
 	t.Log("OBSERVED: missing replica blocked publication while retaining the current refresh token")
 
@@ -108,6 +120,9 @@ func TestSentinelAvailabilityRecovery(t *testing.T) {
 	if err != nil || outcome.Outcome != tokenstate.Rotated {
 		t.Fatalf("refresh did not recover after replica restoration: %+v %v", outcome, err)
 	}
+	if familyExpiry(family) <= beforeFailedStage {
+		t.Fatal("publication after replica recovery did not renew the idle window")
+	}
 	stored, err = strict.ReadAccess(context.Background(), retry.AccessHash)
 	if err != nil || string(stored) != string(grant) {
 		t.Fatalf("confirmed refresh did not publish its access token: %s %v", stored, err)
@@ -117,8 +132,8 @@ func TestSentinelAvailabilityRecovery(t *testing.T) {
 	markSentinelPhase(t, dir, "availability-one-sentinel-ready")
 	waitSentinelSignal(t, dir, "availability-one-sentinel-stopped", 45*time.Second)
 	waitSentinelQuorum(t, strict, true, 20*time.Second)
-	oneDownFamily, _, _ := createFamily(strict)
-	t.Logf("Sentinel majority survived one node loss, created family %s", oneDownFamily)
+	createFamily(strict)
+	t.Log("Sentinel majority survived one node loss and allowed family creation")
 
 	markSentinelPhase(t, dir, "availability-one-sentinel-checked")
 	waitSentinelSignal(t, dir, "availability-two-sentinels-stopped", 45*time.Second)
@@ -140,6 +155,7 @@ func TestSentinelAvailabilityRecovery(t *testing.T) {
 		t.Fatalf("primary became unreachable; cannot isolate quorum-only failure: %v", err)
 	}
 
+	beforeQuorumLoss := familyExpiry(stableFamily)
 	blockedRotation, _ := newRotation(stableFamily, stableRefresh)
 	outcome, err = strict.RotateFamily(context.Background(), blockedRotation)
 	if err == nil || outcome.Outcome == tokenstate.Rotated {
@@ -148,8 +164,11 @@ func TestSentinelAvailabilityRecovery(t *testing.T) {
 	// This denial happened before the script, so the original token remains
 	// usable once quorum returns. This differs from an ambiguous WAIT failure.
 	current, err = strict.client.HGet(context.Background(), familyKey(stableFamily), "current").Result()
-	if err != nil || current != stableRefresh {
-		t.Fatalf("quorum guard failed to prevent a Lua mutation: %s %v", current, err)
+	if err != nil || current != familyFingerprint(stableRefresh) {
+		t.Fatalf("quorum guard failed to prevent a Lua mutation: %v", err)
+	}
+	if familyExpiry(stableFamily) != beforeQuorumLoss {
+		t.Fatal("quorum loss renewed the idle window")
 	}
 	access, err := strict.ReadAccess(context.Background(), blockedRotation.AccessHash)
 	if err != nil || len(access) != 0 {

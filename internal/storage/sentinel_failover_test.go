@@ -52,17 +52,22 @@ func TestSentinelCrashAndReconnect(t *testing.T) {
 	grant := []byte(`{"client_id":"failover-client","resource":"urn:failover","email":"owner@example.test"}`)
 	clientID, resource := "failover-client", "urn:failover"
 
+	const idle = 10 * time.Minute
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	if err := store.CreateFamily(ctx, tokenstate.Initial{
 		FamilyID: familyID, RefreshHash: firstRefresh, AccessHash: firstAccess,
 		ClientID: clientID, Resource: resource, Grant: grant,
-		FamilyTTL: 10 * time.Minute, AccessTTL: 5 * time.Minute,
+		FamilyTTL: idle, AccessTTL: 5 * time.Minute,
 	}); err != nil {
 		t.Fatalf("failed to initialize ACKed Sentinel token family: %v", err)
 	}
+	// Shorten the initial expiry so preservation and renewal are distinguishable.
+	if err := store.client.PExpire(ctx, familyKey(familyID), time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
 	result, err := store.RotateFamily(ctx, tokenstate.Rotation{
-		FamilyID: familyID, PresentedHash: firstRefresh, NextHash: secondRefresh,
+		FamilyID: familyID, Generation: 1, PresentedHash: firstRefresh, NextHash: secondRefresh,
 		AccessHash: secondAccess, ClientID: clientID, Resource: resource,
 		AccessTTL: 5 * time.Minute,
 	})
@@ -84,6 +89,11 @@ func TestSentinelCrashAndReconnect(t *testing.T) {
 		t.Fatalf("acknowledged family missing after failover: active=%v err=%v", active, err)
 	}
 
+	remaining, err := store.client.PTTL(context.Background(), familyKey(familyID)).Result()
+	if err != nil || remaining <= time.Minute || remaining > idle {
+		t.Fatalf("renewed idle window missing after failover: %v %v", remaining, err)
+	}
+
 	markSentinelPhase(t, controlDir, "new-primary-verified")
 	waitSentinelSignal(t, controlDir, "old-primary-restarted", 45*time.Second)
 	sentinelTopology(t, sentinel, store, "", 2, 75*time.Second)
@@ -91,7 +101,7 @@ func TestSentinelCrashAndReconnect(t *testing.T) {
 
 	thirdRefresh, thirdAccess := randomTestFingerprint(t), randomTestFingerprint(t)
 	result, err = store.RotateFamily(context.Background(), tokenstate.Rotation{
-		FamilyID: familyID, PresentedHash: secondRefresh, NextHash: thirdRefresh,
+		FamilyID: familyID, Generation: 2, PresentedHash: secondRefresh, NextHash: thirdRefresh,
 		AccessHash: thirdAccess, ClientID: clientID, Resource: resource,
 		AccessTTL: 5 * time.Minute,
 	})
@@ -99,7 +109,7 @@ func TestSentinelCrashAndReconnect(t *testing.T) {
 		t.Fatalf("old family failed to rotate on promoted primary: %+v %v", result, err)
 	}
 	result, err = store.RotateFamily(context.Background(), tokenstate.Rotation{
-		FamilyID: familyID, PresentedHash: firstRefresh, NextHash: randomTestFingerprint(t),
+		FamilyID: familyID, Generation: 1, PresentedHash: firstRefresh, NextHash: randomTestFingerprint(t),
 		AccessHash: randomTestFingerprint(t), ClientID: clientID,
 		Resource: resource, AccessTTL: 5 * time.Minute,
 	})
@@ -136,11 +146,12 @@ func TestSentinelCrashAndReconnect(t *testing.T) {
 	lastConfirmedAccess := raceAccess
 	lastConfirmedRefresh := current
 	var uncertainRefresh, uncertainAccess string
+	generation := uint64(1)
 	for i := 0; i < 180; i++ {
 		nextRefresh, nextAccess := randomTestFingerprint(t), randomTestFingerprint(t)
 		requestCtx, finish := context.WithTimeout(context.Background(), 4*time.Second)
 		rotation, rotateErr := store.RotateFamily(requestCtx, tokenstate.Rotation{
-			FamilyID: raceID, PresentedHash: current, NextHash: nextRefresh,
+			FamilyID: raceID, Generation: generation, PresentedHash: current, NextHash: nextRefresh,
 			AccessHash: nextAccess, ClientID: clientID,
 			Resource: resource, AccessTTL: 5 * time.Minute,
 		})
@@ -154,6 +165,7 @@ func TestSentinelCrashAndReconnect(t *testing.T) {
 			invalid++
 			break
 		}
+		generation++
 		current = nextRefresh
 		lastConfirmedRefresh = nextRefresh
 		lastConfirmedAccess = nextAccess
@@ -177,9 +189,9 @@ func TestSentinelCrashAndReconnect(t *testing.T) {
 	confirmedAccessRetained := string(recoveredAccess) == string(grant)
 	currentState := "unexpected"
 	switch {
-	case actualRefresh == lastConfirmedRefresh:
+	case actualRefresh == familyFingerprint(lastConfirmedRefresh):
 		currentState = "last-confirmed"
-	case uncertainRefresh != "" && actualRefresh == uncertainRefresh:
+	case uncertainRefresh != "" && actualRefresh == familyFingerprint(uncertainRefresh):
 		currentState = "ambiguous-write"
 	}
 	uncertainAccessRetained := false

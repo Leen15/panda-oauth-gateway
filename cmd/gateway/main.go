@@ -134,6 +134,8 @@ func main() {
 			DCRDisabled:          cfg.MCPDCRDisabled,
 			DCRMaxRegistrations:  cfg.MCPDCRMaxRegistrations,
 			RefreshReplayGrace:   cfg.MCPRefreshReplayGrace,
+			RefreshIdleTTL:       cfg.MCPRefreshIdleTTL,
+			SharedSecret:         cfg.IdentitySharedSecret,
 		})
 		if err != nil {
 			logger.Error("MCP OAuth configuration failed", "error", err)

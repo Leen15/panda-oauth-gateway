@@ -24,7 +24,8 @@ func TestInternalEndpointsAreScopedToTheirHosts(t *testing.T) {
 	}
 	store := &integrationStore{values: make(map[string][]byte)}
 	oauth, err := mcpoauth.New(mcpoauth.Config{
-		Issuer: "https://auth.example.test", Routes: routes, Store: store, Families: testutil.New(), Provider: integrationGoogle{},
+		SharedSecret: testMCPSharedSecret,
+		Issuer:       "https://auth.example.test", Routes: routes, Store: store, Families: testutil.New(), Provider: integrationGoogle{},
 	})
 	if err != nil {
 		t.Fatal(err)

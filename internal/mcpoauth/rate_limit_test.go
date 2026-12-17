@@ -104,7 +104,8 @@ func TestOAuthLimiterFailureFailsClosed(t *testing.T) {
 
 func TestOAuthRequiresSharedLimiter(t *testing.T) {
 	_, err := New(Config{
-		Issuer: "https://authenticate.example.test", Store: unsupportedStore{},
+		SharedSecret: testRefreshSharedSecret,
+		Issuer:       "https://authenticate.example.test", Store: unsupportedStore{},
 		Families: testutil.New(), Provider: mockGoogle{},
 		Routes: []routing.Route{
 			{Host: "mcp.example.test", PathPrefix: "/mcp", Upstream: "http://localhost:8888", Mode: "mcp",

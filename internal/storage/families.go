@@ -2,8 +2,10 @@ package storage
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Leen15/panda-oauth-gateway/internal/tokenstate"
 	"github.com/redis/go-redis/v9"
@@ -11,41 +13,46 @@ import (
 
 const oauthPrefix = "panda:mcp:"
 
-// All changes to the family state, spent-token indexes and issued access
-// tokens happen in one Lua operation on the current Valkey primary.
-// Atomic execution does NOT imply that a promoted Sentinel replica retained
-// that operation: Valkey replication is asynchronous.
+// Each family mutation is atomic on the primary. Valkey replication is
+// asynchronous, so a promoted Sentinel replica may still miss the write.
 var createFamilyScript = redis.NewScript(`
-if redis.call('EXISTS', KEYS[1], KEYS[2], KEYS[3]) ~= 0 then
+if redis.call('EXISTS', KEYS[1], KEYS[2]) ~= 0 then
   return 0
 end
 redis.call('HSET', KEYS[1], 'status', 'active', 'current', ARGV[1],
-  'client', ARGV[2], 'resource', ARGV[3], 'grant', ARGV[4])
+  'client', ARGV[2], 'resource', ARGV[3], 'grant', ARGV[4],
+  'generation', struct.pack('>I8', 1), 'idle_ms', ARGV[5])
 redis.call('PEXPIRE', KEYS[1], ARGV[5])
-redis.call('SET', KEYS[2], ARGV[6], 'PX', ARGV[5])
-redis.call('SET', KEYS[3], ARGV[4], 'PX', ARGV[7])
+redis.call('SET', KEYS[2], ARGV[4], 'PX', math.min(tonumber(ARGV[5]), tonumber(ARGV[6])))
 return 1
 `)
 
-// Both the read and the mutation verify membership, including the exclusion
-// of staged tokens. Rotation checks again on the primary that will write.
+// The caller has verified the MAC. Both reads and mutations verify the
+// binding and reject refresh tokens that have yet to be published.
 const checkRefreshBinding = `
-local function bound_resource()
-  if redis.call('GET', KEYS[2]) ~= ARGV[1] or
-     redis.call('HGET', KEYS[1], 'status') ~= 'active' or
-     redis.call('HGET', KEYS[1], 'client') ~= ARGV[3] or
-     redis.call('HGET', KEYS[1], 'pending_refresh') == KEYS[2] then
+local function bound_resource(presented_generation)
+  if redis.call('HGET', KEYS[1], 'status') ~= 'active' or
+     redis.call('HGET', KEYS[1], 'client') ~= ARGV[2] then
+    return nil
+  end
+  local packed = redis.call('HGET', KEYS[1], 'generation')
+  if not packed then
+    return nil
+  end
+  local generation = struct.unpack('>I8', packed)
+  if presented_generation > generation or
+     (presented_generation == generation and redis.call('HGET', KEYS[1], 'current') ~= ARGV[1]) then
     return nil
   end
   local resource = redis.call('HGET', KEYS[1], 'resource')
-  if resource and (ARGV[4] == '' or resource == ARGV[4]) then
-    return resource
+  if resource and (ARGV[3] == '' or resource == ARGV[3]) then
+    return resource, generation
   end
 end
 `
 
 var readRefreshGrantScript = redis.NewScript(checkRefreshBinding + `
-local resource = bound_resource()
+local resource = bound_resource(tonumber(ARGV[4]))
 if not resource or redis.call('PTTL', KEYS[1]) <= 0 then
   return {}
 end
@@ -56,21 +63,31 @@ end
 return {resource, grant}
 `)
 
-var rotateFamilyScript = redis.NewScript(checkRefreshBinding + `
-if not bound_resource() then
-  return {0}
+// Renew only while publishing the successor. This helper runs in the same
+// script as access-token publication.
+const publishRefresh = `
+local function publish(previous, successor, generation, idle_ttl)
+  local clock = redis.call('TIME')
+  redis.call('HSET', KEYS[1], 'current', successor, 'previous', previous,
+    'generation', struct.pack('>I8', generation + 1),
+    'spent_at', string.format('%.0f', tonumber(clock[1]) * 1000000 + tonumber(clock[2])))
+  redis.call('PEXPIRE', KEYS[1], idle_ttl)
+  redis.call('HDEL', KEYS[1], 'pending_refresh', 'pending_access')
 end
+`
+
+var rotateFamilyScript = redis.NewScript(checkRefreshBinding + publishRefresh + `
+local presented_generation = tonumber(ARGV[4])
+local resource, generation = bound_resource(presented_generation)
 local ttl = redis.call('PTTL', KEYS[1])
-if ttl <= 0 then
+if not resource or ttl <= 0 then
   return {0}
 end
-if redis.call('HGET', KEYS[1], 'current') ~= ARGV[2] then
-  -- Only the latest predecessor is eligible; legacy tombstones fail closed.
+if presented_generation < generation then
   local spent_at = tonumber(redis.call('HGET', KEYS[1], 'spent_at'))
   local grace = tonumber(ARGV[8])
-  if grace and grace > 0 and spent_at and
-     redis.call('HGET', KEYS[1], 'previous') == ARGV[2] and
-     redis.call('HGET', KEYS[1], 'spent_successor') == redis.call('HGET', KEYS[1], 'current') then
+  if grace and grace > 0 and spent_at and presented_generation == generation - 1 and
+     redis.call('HGET', KEYS[1], 'previous') == ARGV[1] then
     local clock = redis.call('TIME')
     local elapsed = tonumber(clock[1]) * 1000000 + tonumber(clock[2]) - spent_at
     if elapsed >= 0 and elapsed * 1000 <= grace then
@@ -86,62 +103,60 @@ if ARGV[9] == '1' then
   redis.call('HSET', KEYS[1], 'status', 'revoked')
   return {5}
 end
-if redis.call('EXISTS', KEYS[3], KEYS[4], KEYS[5]) ~= 0 then
+if generation == 9007199254740991 then
+  return {0}
+end
+if redis.call('EXISTS', KEYS[2], KEYS[3]) ~= 0 then
   return {3}
 end
 local grant = redis.call('HGET', KEYS[1], 'grant')
-if not grant then
-  return {3}
-end
 local access_ttl = tonumber(ARGV[6])
-if not access_ttl or access_ttl < 1 then
+local idle_ttl = tonumber(redis.call('HGET', KEYS[1], 'idle_ms'))
+if not grant or not access_ttl or access_ttl < 1 or not idle_ttl or idle_ttl < 1 then
   return {3}
 end
-if access_ttl > ttl then
-  access_ttl = ttl
-end
-local pending_refresh = redis.call('HGET', KEYS[1], 'pending_refresh')
-if pending_refresh then
-  redis.call('DEL', pending_refresh, redis.call('HGET', KEYS[1], 'pending_access'))
+local pending_access = redis.call('HGET', KEYS[1], 'pending_access')
+if pending_access then
+  redis.call('DEL', pending_access)
 end
 if ARGV[7] == '1' then
-  redis.call('HSET', KEYS[1], 'pending_refresh', KEYS[3], 'pending_access', KEYS[4])
-else
-  local clock = redis.call('TIME')
-  redis.call('HSET', KEYS[1], 'current', ARGV[5], 'previous', ARGV[2], 'spent_successor', ARGV[5],
-    'spent_at', string.format('%.0f', tonumber(clock[1]) * 1000000 + tonumber(clock[2])))
-  redis.call('HDEL', KEYS[1], 'pending_refresh', 'pending_access')
+  redis.call('SET', KEYS[2], grant, 'PX', math.min(access_ttl, ttl))
+  redis.call('HSET', KEYS[1], 'pending_refresh', ARGV[5], 'pending_access', KEYS[2])
+  return {1, grant, 0}
 end
-redis.call('SET', KEYS[3], ARGV[1], 'PX', ttl)
-redis.call('SET', KEYS[4], grant, 'PX', access_ttl)
-return {1, grant}
+access_ttl = math.min(access_ttl, idle_ttl)
+redis.call('SET', KEYS[3], grant, 'PX', access_ttl)
+publish(ARGV[1], ARGV[5], generation, idle_ttl)
+return {1, grant, access_ttl}
 `)
 
-// Publish the staged pair only if it is still this connection's rotation.
-// A retry may have replaced the stage while the first request awaited ACKs.
-var confirmRotationScript = redis.NewScript(`
-if redis.call('HGET', KEYS[1], 'status') ~= 'active' or
+// Publish only if the same stage is still pending. A retry may replace it
+// while this connection awaits acknowledgments.
+var confirmRotationScript = redis.NewScript(publishRefresh + `
+local generation = tonumber(ARGV[3])
+if redis.call('HGET', KEYS[1], 'generation') ~= struct.pack('>I8', generation) or
+   redis.call('HGET', KEYS[1], 'status') ~= 'active' or
+   redis.call('PTTL', KEYS[1]) <= 0 or
    redis.call('HGET', KEYS[1], 'current') ~= ARGV[1] or
-   redis.call('HGET', KEYS[1], 'pending_refresh') ~= KEYS[2] or
-   redis.call('HGET', KEYS[1], 'pending_access') ~= KEYS[3] or
-   redis.call('EXISTS', KEYS[2], KEYS[3]) ~= 2 or
-   redis.call('EXISTS', KEYS[4]) ~= 0 then
+   redis.call('HGET', KEYS[1], 'pending_refresh') ~= ARGV[2] or
+   redis.call('HGET', KEYS[1], 'pending_access') ~= KEYS[2] or
+   redis.call('EXISTS', KEYS[2]) ~= 1 or
+   redis.call('EXISTS', KEYS[3]) ~= 0 then
   return 0
 end
-redis.call('RENAME', KEYS[3], KEYS[4])
-local clock = redis.call('TIME')
-redis.call('HSET', KEYS[1], 'current', ARGV[2], 'previous', ARGV[1], 'spent_successor', ARGV[2],
-  'spent_at', string.format('%.0f', tonumber(clock[1]) * 1000000 + tonumber(clock[2])))
-redis.call('HDEL', KEYS[1], 'pending_refresh', 'pending_access')
-return 1
+local idle_ttl = tonumber(redis.call('HGET', KEYS[1], 'idle_ms'))
+if not idle_ttl or idle_ttl < 1 then
+  return 0
+end
+local access_ttl = math.min(tonumber(ARGV[4]), idle_ttl)
+redis.call('RENAME', KEYS[2], KEYS[3])
+redis.call('PEXPIRE', KEYS[3], access_ttl)
+publish(ARGV[1], ARGV[2], generation, idle_ttl)
+return access_ttl
 `)
 
 func familyKey(id string) string {
 	return oauthPrefix + "family:" + id
-}
-
-func refreshKey(fingerprint string) string {
-	return oauthPrefix + "refresh-index:" + fingerprint
 }
 
 func accessKey(fingerprint string) string {
@@ -162,6 +177,12 @@ func validFingerprint(value string) bool {
 		}
 	}
 	return true
+}
+
+// Store refresh fingerprints as raw SHA-256 digests in the family hash.
+func familyFingerprint(hash string) string {
+	binary, _ := hex.DecodeString(hash) // validated before the script call
+	return string(binary)
 }
 
 func validFamilyID(value string) bool {
@@ -207,11 +228,10 @@ func (s *Store) CreateFamily(ctx context.Context, initial tokenstate.Initial) er
 	value, err := createFamilyScript.Run(ctx, connection,
 		[]string{
 			familyKey(initial.FamilyID),
-			refreshKey(initial.RefreshHash),
 			accessKey(initial.AccessHash),
 		},
-		initial.RefreshHash, initial.ClientID, initial.Resource, string(initial.Grant),
-		initial.FamilyTTL.Milliseconds(), initial.FamilyID, initial.AccessTTL.Milliseconds(),
+		familyFingerprint(initial.RefreshHash), initial.ClientID, initial.Resource, string(initial.Grant),
+		initial.FamilyTTL.Milliseconds(), initial.AccessTTL.Milliseconds(),
 	).Int()
 	if err != nil {
 		return fmt.Errorf("atomic OAuth family creation: %w", err)
@@ -227,10 +247,10 @@ func (s *Store) CreateFamily(ctx context.Context, initial tokenstate.Initial) er
 
 func (s *Store) RotateFamily(ctx context.Context, item tokenstate.Rotation) (tokenstate.Result, error) {
 	if !validFamilyID(item.FamilyID) || !validFingerprint(item.PresentedHash) ||
-		item.ClientID == "" || item.Resource == "" {
+		item.ClientID == "" || item.Resource == "" || item.Generation < 1 || item.Generation > tokenstate.MaxGeneration {
 		return tokenstate.Result{}, errors.New("invalid OAuth family key or binding")
 	}
-	if !item.PolicyDenied && (!validFingerprint(item.NextHash) || !validFingerprint(item.AccessHash) ||
+	if !item.PolicyDenied && item.Generation < tokenstate.MaxGeneration && (!validFingerprint(item.NextHash) || !validFingerprint(item.AccessHash) ||
 		item.PresentedHash == item.NextHash || item.PresentedHash == item.AccessHash ||
 		item.NextHash == item.AccessHash || item.AccessTTL.Milliseconds() < 1) {
 		return tokenstate.Result{}, errors.New("invalid next OAuth token or TTL")
@@ -240,22 +260,13 @@ func (s *Store) RotateFamily(ctx context.Context, item tokenstate.Rotation) (tok
 	}
 	connection := s.client.Conn()
 	defer connection.Close()
-	stage := 0
-	issuedAccess := accessKey(item.AccessHash)
-	if s.ackReplicas > 0 || s.quorum != nil {
-		stage = 1
-		issuedAccess = pendingAccessKey(item.AccessHash)
-	}
-	keys := []string{familyKey(item.FamilyID), refreshKey(item.PresentedHash)}
-	policyDenied := 0
-	if item.PolicyDenied {
-		policyDenied = 1
-	} else {
-		keys = append(keys, refreshKey(item.NextHash), issuedAccess, accessKey(item.AccessHash))
-	}
+	stage := s.ackReplicas > 0 || s.quorum != nil
+	keys := []string{familyKey(item.FamilyID), pendingAccessKey(item.AccessHash), accessKey(item.AccessHash)}
+	presented := familyFingerprint(item.PresentedHash)
+	next := familyFingerprint(item.NextHash)
 	reply, err := rotateFamilyScript.Run(ctx, connection, keys,
-		item.FamilyID, item.PresentedHash, item.ClientID, item.Resource,
-		item.NextHash, item.AccessTTL.Milliseconds(), stage, item.ReplayGrace.Nanoseconds(), policyDenied,
+		presented, item.ClientID, item.Resource, item.Generation,
+		next, item.AccessTTL.Milliseconds(), stage, item.ReplayGrace.Nanoseconds(), item.PolicyDenied,
 	).Slice()
 	if err != nil {
 		return tokenstate.Result{}, fmt.Errorf("atomic OAuth family rotation: %w", err)
@@ -295,11 +306,12 @@ func (s *Store) RotateFamily(ctx context.Context, item tokenstate.Rotation) (tok
 		}
 		return tokenstate.Result{Outcome: outcome, Grant: []byte(grant)}, nil
 	case 1:
-		if len(reply) != 2 {
-			return tokenstate.Result{}, errors.New("missing rotated grant")
+		if len(reply) != 3 {
+			return tokenstate.Result{}, errors.New("missing rotated grant or TTL")
 		}
 		grant, ok := reply[1].(string)
-		if !ok || len(grant) == 0 {
+		publishedTTL, ttlOK := reply[2].(int64)
+		if !ok || len(grant) == 0 || !ttlOK {
 			return tokenstate.Result{}, errors.New("invalid rotated grant")
 		}
 		if err := s.awaitReplication(ctx, connection); err != nil {
@@ -308,17 +320,17 @@ func (s *Store) RotateFamily(ctx context.Context, item tokenstate.Rotation) (tok
 		if err := s.requireSentinelQuorum(ctx); err != nil {
 			return tokenstate.Result{}, err
 		}
-		if stage == 1 {
-			confirmed, err := confirmRotationScript.Run(ctx, connection,
-				[]string{familyKey(item.FamilyID), refreshKey(item.NextHash), issuedAccess, accessKey(item.AccessHash)},
-				item.PresentedHash, item.NextHash,
-			).Int()
+		if stage {
+			confirmed, err := confirmRotationScript.Run(ctx, connection, keys,
+				presented, next, item.Generation, item.AccessTTL.Milliseconds(),
+			).Int64()
 			if err != nil {
 				return tokenstate.Result{}, fmt.Errorf("confirm OAuth rotation: %w", err)
 			}
-			if confirmed != 1 {
+			if confirmed <= 0 {
 				return tokenstate.Result{}, errors.New("OAuth rotation was replaced or expired before confirmation")
 			}
+			publishedTTL = confirmed
 			if err := s.awaitReplication(ctx, connection); err != nil {
 				return tokenstate.Result{}, err
 			}
@@ -326,7 +338,7 @@ func (s *Store) RotateFamily(ctx context.Context, item tokenstate.Rotation) (tok
 				return tokenstate.Result{}, err
 			}
 		}
-		return tokenstate.Result{Outcome: tokenstate.Rotated, Grant: []byte(grant)}, nil
+		return tokenstate.Result{Outcome: tokenstate.Rotated, Grant: []byte(grant), AccessTTL: time.Duration(publishedTTL) * time.Millisecond}, nil
 	default:
 		return tokenstate.Result{}, errors.New("atomic OAuth rotation rejected token collision or invalid state")
 	}
@@ -355,12 +367,12 @@ func (s *Store) awaitReplication(ctx context.Context, connection *redis.Conn) er
 
 func (s *Store) ReadRefreshGrant(ctx context.Context, binding tokenstate.RefreshBinding) (string, []byte, error) {
 	if !validFamilyID(binding.FamilyID) || !validFingerprint(binding.PresentedHash) ||
-		binding.ClientID == "" {
+		binding.ClientID == "" || binding.Generation < 1 || binding.Generation > tokenstate.MaxGeneration {
 		return "", nil, errors.New("invalid OAuth family key or binding")
 	}
 	reply, err := readRefreshGrantScript.Run(ctx, s.client,
-		[]string{familyKey(binding.FamilyID), refreshKey(binding.PresentedHash)},
-		binding.FamilyID, binding.PresentedHash, binding.ClientID, binding.Resource,
+		[]string{familyKey(binding.FamilyID)},
+		familyFingerprint(binding.PresentedHash), binding.ClientID, binding.Resource, binding.Generation,
 	).StringSlice()
 	if err != nil {
 		return "", nil, fmt.Errorf("read OAuth refresh grant: %w", err)

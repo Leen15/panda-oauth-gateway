@@ -5,8 +5,11 @@ import (
 	"time"
 )
 
+// MaxGeneration is the largest integer represented exactly by Valkey Lua.
+const MaxGeneration = 1<<53 - 1
+
 // Initial binds an entire refresh-token family to a single OAuth grant.
-// Fingerprints are SHA-256 hashes of random opaque tokens, not raw secrets.
+// Fingerprints are SHA-256 hashes of opaque tokens.
 type Initial struct {
 	FamilyID    string
 	RefreshHash string
@@ -14,11 +17,12 @@ type Initial struct {
 	ClientID    string
 	Resource    string
 	Grant       []byte
-	FamilyTTL   time.Duration
+	FamilyTTL   time.Duration // Idle window, stored with the family at generation 1.
 	AccessTTL   time.Duration
 }
 
 type RefreshBinding struct {
+	Generation    uint64 // The authenticated generation, starting at 1.
 	FamilyID      string
 	PresentedHash string
 	ClientID      string
@@ -26,6 +30,7 @@ type RefreshBinding struct {
 }
 
 type Rotation struct {
+	Generation    uint64 // The authenticated generation, starting at 1.
 	FamilyID      string
 	PresentedHash string
 	NextHash      string
@@ -48,16 +53,16 @@ const (
 )
 
 type Result struct {
-	Outcome Outcome
+	Outcome   Outcome
+	AccessTTL time.Duration // Lifetime assigned at publication.
 	// Grant is returned on rotation and authenticated replay for auditing.
 	Grant []byte
 }
 
 // Families performs all multi-key transitions atomically on the current
-// primary. Implementations must retain spent-token fingerprints until the
-// family expires, revoke on authenticated reuse outside the latest-predecessor
-// grace window, and never issue tokens when an atomic operation fails. Sentinel failover durability is a separate
-// concern: an acknowledged primary write can be lost after promotion.
+// primary. Implementations revoke on authenticated reuse outside the
+// latest-predecessor grace window and report success only after publication.
+// Sentinel promotion can lose an acknowledged primary write.
 type Families interface {
 	CreateFamily(ctx context.Context, initial Initial) error
 	RotateFamily(ctx context.Context, rotation Rotation) (Result, error)

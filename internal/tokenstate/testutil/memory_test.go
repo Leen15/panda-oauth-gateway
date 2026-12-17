@@ -9,7 +9,7 @@ import (
 )
 
 func TestReplayGrace(t *testing.T) {
-	for _, name := range []string{"tolerated", "outside", "older", "disabled", "wrong-client", "wrong-resource", "legacy", "stale-successor", "expired", "revoked"} {
+	for _, name := range []string{"tolerated", "outside", "older", "disabled", "wrong-client", "wrong-resource", "expired", "revoked"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			m := New()
@@ -20,7 +20,7 @@ func TestReplayGrace(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			r := tokenstate.Rotation{FamilyID: "family", PresentedHash: "first", NextHash: "second", AccessHash: "second-access", ClientID: "client", Resource: "resource", AccessTTL: time.Minute, ReplayGrace: 15 * time.Minute}
+			r := tokenstate.Rotation{FamilyID: "family", Generation: 1, PresentedHash: "first", NextHash: "second", AccessHash: "second-access", ClientID: "client", Resource: "resource", AccessTTL: time.Minute, ReplayGrace: 15 * time.Minute}
 			if result, err := m.RotateFamily(ctx, r); err != nil || result.Outcome != tokenstate.Rotated {
 				t.Fatalf("rotation: %+v %v", result, err)
 			}
@@ -34,6 +34,7 @@ func TestReplayGrace(t *testing.T) {
 				f.spentAt = time.Now().Add(-16 * time.Minute)
 			case "older":
 				next := r
+				next.Generation = 2
 				next.PresentedHash, next.NextHash, next.AccessHash = "second", "third", "third-access"
 				if result, err := m.RotateFamily(ctx, next); err != nil || result.Outcome != tokenstate.Rotated {
 					t.Fatalf("second rotation: %+v %v", result, err)
@@ -46,11 +47,6 @@ func TestReplayGrace(t *testing.T) {
 			case "wrong-resource":
 				r.Resource = "other"
 				want, active = tokenstate.Invalid, true
-			case "legacy":
-				f.spentAt = time.Time{}
-				f.previous = ""
-			case "stale-successor":
-				f.spentSuccessor = "old-current"
 			case "expired":
 				f.expires = time.Now().Add(-time.Second)
 				want = tokenstate.Invalid
@@ -72,11 +68,12 @@ func TestReplayGrace(t *testing.T) {
 			if got, err := m.FamilyActive(ctx, "family"); err != nil || got != active {
 				t.Fatalf("active=%v %v", got, err)
 			}
-			if !f.expires.Equal(expires) || !f.spentAt.Equal(spentAt) || m.lookup[r.NextHash] != "" || m.access[r.AccessHash] != nil {
+			if !f.expires.Equal(expires) || !f.spentAt.Equal(spentAt) || m.access[r.AccessHash].grant != nil {
 				t.Fatal("replay extended state or issued credentials")
 			}
 			if name == "tolerated" {
 				r.PresentedHash = "second"
+				r.Generation = 2
 				if result, err := m.RotateFamily(ctx, r); err != nil || result.Outcome != tokenstate.Rotated {
 					t.Fatalf("current token unusable: %+v %v", result, err)
 				}

@@ -60,7 +60,7 @@ func TestValkeyFamilyLuaTransitions(t *testing.T) {
 	clientID, resource := "panda_test_client", "https://mcp.example.test/mcp/default/"
 	t.Cleanup(func() {
 		for _, key := range []string{
-			familyKey(familyID), refreshKey(refresh), refreshKey(next),
+			familyKey(familyID),
 			accessKey(access), accessKey(nextAccess),
 		} {
 			_ = store.Remove(context.Background(), key)
@@ -86,7 +86,7 @@ func TestValkeyFamilyLuaTransitions(t *testing.T) {
 		t.Fatalf("initial access not stored atomically: %s %v", stored, err)
 	}
 	rotate := tokenstate.Rotation{
-		FamilyID: familyID, PresentedHash: refresh, NextHash: next,
+		FamilyID: familyID, Generation: 1, PresentedHash: refresh, NextHash: next,
 		AccessHash: nextAccess, ClientID: clientID, Resource: resource,
 		AccessTTL: time.Minute,
 	}
@@ -138,7 +138,7 @@ func TestValkeyFamilyConcurrentReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Remove(ctx, familyKey(family))
-	defer store.Remove(ctx, refreshKey(refresh))
+
 	defer store.Remove(ctx, accessKey(access))
 	const attempts = 8
 	var wg sync.WaitGroup
@@ -150,10 +150,10 @@ func TestValkeyFamilyConcurrentReplay(t *testing.T) {
 			defer wg.Done()
 			next := randomTestFingerprint(t)
 			nextAccess := randomTestFingerprint(t)
-			defer store.Remove(ctx, refreshKey(next))
+
 			defer store.Remove(ctx, accessKey(nextAccess))
 			outcome, err := store.RotateFamily(ctx, tokenstate.Rotation{
-				FamilyID: family, PresentedHash: refresh, NextHash: next,
+				FamilyID: family, Generation: 1, PresentedHash: refresh, NextHash: next,
 				AccessHash: nextAccess, ClientID: "panda_concurrency",
 				Resource: "urn:test:resource", AccessTTL: time.Minute,
 			})
@@ -208,7 +208,7 @@ func TestValkeyReplicaACKFailureFailsClosed(t *testing.T) {
 	refresh := randomTestFingerprint(t)
 	access := randomTestFingerprint(t)
 	defer store.Remove(context.Background(), familyKey(family))
-	defer store.Remove(context.Background(), refreshKey(refresh))
+
 	defer store.Remove(context.Background(), accessKey(access))
 	err = store.CreateFamily(ctx, tokenstate.Initial{
 		FamilyID: family, RefreshHash: refresh, AccessHash: access,
@@ -237,10 +237,10 @@ func TestValkeyFamilyReplayGrace(t *testing.T) {
 	defer store.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	for _, name := range []string{"tolerated", "outside", "older", "disabled", "wrong-client", "wrong-resource", "legacy", "stale-successor", "expired", "revoked"} {
+	for _, name := range []string{"tolerated", "outside", "older", "disabled", "wrong-client", "wrong-resource", "expired", "revoked"} {
 		t.Run(name, func(t *testing.T) {
 			id, first, second, initialAccess := randomTestFamily(t), randomTestFingerprint(t), randomTestFingerprint(t), randomTestFingerprint(t)
-			keys := []string{familyKey(id), refreshKey(first), accessKey(initialAccess)}
+			keys := []string{familyKey(id), accessKey(initialAccess)}
 			defer func() {
 				if err := store.client.Del(ctx, keys...).Err(); err != nil {
 					t.Error(err)
@@ -252,10 +252,10 @@ func TestValkeyFamilyReplayGrace(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			r := tokenstate.Rotation{FamilyID: id, PresentedHash: first, NextHash: second, AccessHash: randomTestFingerprint(t), ClientID: "client", Resource: "resource", AccessTTL: time.Minute, ReplayGrace: 15 * time.Minute}
+			r := tokenstate.Rotation{FamilyID: id, Generation: 1, PresentedHash: first, NextHash: second, AccessHash: randomTestFingerprint(t), ClientID: "client", Resource: "resource", AccessTTL: time.Minute, ReplayGrace: 15 * time.Minute}
 			rotate := func(item tokenstate.Rotation) tokenstate.Result {
 				t.Helper()
-				keys = append(keys, refreshKey(item.NextHash), accessKey(item.AccessHash), pendingAccessKey(item.AccessHash))
+				keys = append(keys, accessKey(item.AccessHash), pendingAccessKey(item.AccessHash))
 				result, err := store.RotateFamily(ctx, item)
 				if err != nil {
 					t.Fatal(err)
@@ -279,6 +279,7 @@ func TestValkeyFamilyReplayGrace(t *testing.T) {
 				}
 			case "older":
 				next := r
+				next.Generation = 2
 				next.PresentedHash, next.NextHash, next.AccessHash = second, randomTestFingerprint(t), randomTestFingerprint(t)
 				if got := rotate(next); got.Outcome != tokenstate.Rotated {
 					t.Fatalf("second rotation: %+v", got)
@@ -291,14 +292,6 @@ func TestValkeyFamilyReplayGrace(t *testing.T) {
 			case "wrong-resource":
 				r.Resource = "other"
 				want, active = tokenstate.Invalid, true
-			case "legacy":
-				if err := store.client.HDel(ctx, familyKey(id), "previous", "spent_at", "spent_successor").Err(); err != nil {
-					t.Fatal(err)
-				}
-			case "stale-successor":
-				if err := store.client.HSet(ctx, familyKey(id), "spent_successor", "old-current").Err(); err != nil {
-					t.Fatal(err)
-				}
 			case "expired":
 				if err := store.client.Del(ctx, familyKey(id)).Err(); err != nil {
 					t.Fatal(err)
@@ -347,11 +340,12 @@ func TestValkeyFamilyReplayGrace(t *testing.T) {
 			if after["spent_at"] != before["spent_at"] || after["current"] != before["current"] || ttlAfter > ttlBefore {
 				t.Fatal("replay changed rotation time, current token or extended family")
 			}
-			if n, err := store.client.Exists(ctx, refreshKey(r.NextHash), accessKey(r.AccessHash)).Result(); err != nil || n != 0 {
+			if n, err := store.client.Exists(ctx, accessKey(r.AccessHash), pendingAccessKey(r.AccessHash)).Result(); err != nil || n != 0 {
 				t.Fatalf("replay issued credentials: %d %v", n, err)
 			}
 			if name == "tolerated" {
 				r.PresentedHash = second
+				r.Generation = 2
 				if got := rotate(r); got.Outcome != tokenstate.Rotated {
 					t.Fatalf("current token unusable: %+v", got)
 				}
@@ -376,7 +370,7 @@ func TestValkeyFamilyStagedReplayGrace(t *testing.T) {
 	defer cancel()
 	id, first, second, third := randomTestFamily(t), randomTestFingerprint(t), randomTestFingerprint(t), randomTestFingerprint(t)
 	access, nextAccess, thirdAccess := randomTestFingerprint(t), randomTestFingerprint(t), randomTestFingerprint(t)
-	keys := []string{familyKey(id), refreshKey(first), refreshKey(second), refreshKey(third), accessKey(access), accessKey(nextAccess), accessKey(thirdAccess), pendingAccessKey(thirdAccess)}
+	keys := []string{familyKey(id), accessKey(access), accessKey(nextAccess), accessKey(thirdAccess), pendingAccessKey(thirdAccess)}
 	defer func() {
 		if err := store.client.Del(ctx, keys...).Err(); err != nil {
 			t.Error(err)
@@ -385,7 +379,7 @@ func TestValkeyFamilyStagedReplayGrace(t *testing.T) {
 	if err := store.CreateFamily(ctx, tokenstate.Initial{FamilyID: id, RefreshHash: first, AccessHash: access, ClientID: "client", Resource: "resource", Grant: []byte("grant"), FamilyTTL: time.Hour, AccessTTL: time.Minute}); err != nil {
 		t.Fatal(err)
 	}
-	r := tokenstate.Rotation{FamilyID: id, PresentedHash: first, NextHash: second, AccessHash: nextAccess, ClientID: "client", Resource: "resource", AccessTTL: time.Minute, ReplayGrace: 15 * time.Minute}
+	r := tokenstate.Rotation{FamilyID: id, Generation: 1, PresentedHash: first, NextHash: second, AccessHash: nextAccess, ClientID: "client", Resource: "resource", AccessTTL: time.Minute, ReplayGrace: 15 * time.Minute}
 	if got, err := store.RotateFamily(ctx, r); err != nil || got.Outcome != tokenstate.Rotated {
 		t.Fatalf("first rotation: %+v %v", got, err)
 	}
@@ -394,8 +388,8 @@ func TestValkeyFamilyStagedReplayGrace(t *testing.T) {
 		t.Fatal(err)
 	}
 	reply, err := rotateFamilyScript.Run(ctx, store.client,
-		[]string{familyKey(id), refreshKey(second), refreshKey(third), pendingAccessKey(thirdAccess), accessKey(thirdAccess)},
-		id, second, "client", "resource", third, time.Minute.Milliseconds(), 1, (15 * time.Minute).Microseconds()).Slice()
+		[]string{familyKey(id), pendingAccessKey(thirdAccess), accessKey(thirdAccess)},
+		familyFingerprint(second), "client", "resource", 2, familyFingerprint(third), time.Minute.Milliseconds(), true, (15 * time.Minute).Nanoseconds(), false).Slice()
 	if err != nil || len(reply) == 0 || reply[0] != int64(1) {
 		t.Fatalf("stage: %v %v", reply, err)
 	}
@@ -417,8 +411,9 @@ func TestValkeyFamilyStagedReplayGrace(t *testing.T) {
 		t.Fatal(err)
 	}
 	confirmed, err := confirmRotationScript.Run(ctx, store.client,
-		[]string{familyKey(id), refreshKey(third), pendingAccessKey(thirdAccess), accessKey(thirdAccess)}, second, third).Int()
-	if err != nil || confirmed != 1 {
+		[]string{familyKey(id), pendingAccessKey(thirdAccess), accessKey(thirdAccess)},
+		familyFingerprint(second), familyFingerprint(third), 2, time.Minute.Milliseconds()).Int64()
+	if err != nil || confirmed != time.Minute.Milliseconds() {
 		t.Fatalf("publication: %d %v", confirmed, err)
 	}
 	spent, err := store.client.HGet(ctx, familyKey(id), "spent_at").Int64()
@@ -428,10 +423,12 @@ func TestValkeyFamilyStagedReplayGrace(t *testing.T) {
 	if spent < clock.UnixMicro() {
 		t.Fatal("window started before publication")
 	}
+	r.Generation = 2
 	r.PresentedHash, r.NextHash, r.AccessHash = second, randomTestFingerprint(t), randomTestFingerprint(t)
 	if got, err := store.RotateFamily(ctx, r); err != nil || got.Outcome != tokenstate.ReplayTolerated {
 		t.Fatalf("published predecessor: %+v %v", got, err)
 	}
+	r.Generation = 1
 	r.PresentedHash = first
 	if got, err := store.RotateFamily(ctx, r); err != nil || got.Outcome != tokenstate.Replay {
 		t.Fatalf("older predecessor: %+v %v", got, err)
@@ -453,7 +450,7 @@ func TestValkeyFamilyPolicyDenialDuringStaging(t *testing.T) {
 
 	id := randomTestFamily(t)
 	current, next, access, nextAccess := randomTestFingerprint(t), randomTestFingerprint(t), randomTestFingerprint(t), randomTestFingerprint(t)
-	keys := []string{familyKey(id), refreshKey(current), refreshKey(next), pendingAccessKey(nextAccess), accessKey(nextAccess)}
+	keys := []string{familyKey(id), pendingAccessKey(nextAccess), accessKey(nextAccess)}
 	defer func() {
 		if err := store.client.Del(ctx, append(keys, accessKey(access))...).Err(); err != nil {
 			t.Error(err)
@@ -466,31 +463,31 @@ func TestValkeyFamilyPolicyDenialDuringStaging(t *testing.T) {
 		t.Fatal(err)
 	}
 	reply, err := rotateFamilyScript.Run(ctx, store.client, keys,
-		id, current, "client", "resource", next, time.Minute.Milliseconds(), 1, 0, 0).Slice()
+		familyFingerprint(current), "client", "resource", 1, familyFingerprint(next), time.Minute.Milliseconds(), true, 0, false).Slice()
 	if err != nil || len(reply) == 0 || reply[0] != int64(1) {
 		t.Fatalf("stage: %v %v", reply, err)
 	}
 
 	for _, presented := range []string{next, randomTestFingerprint(t)} {
-		binding := tokenstate.RefreshBinding{FamilyID: id, PresentedHash: presented, ClientID: "client"}
+		binding := tokenstate.RefreshBinding{FamilyID: id, Generation: 1, PresentedHash: presented, ClientID: "client"}
 		if _, grant, err := store.ReadRefreshGrant(ctx, binding); err != nil || grant != nil {
 			t.Fatalf("unpublished or unknown token matched: %v %v", grant, err)
 		}
-		denial := tokenstate.Rotation{FamilyID: id, PresentedHash: presented, ClientID: "client", Resource: "resource", PolicyDenied: true}
+		denial := tokenstate.Rotation{FamilyID: id, Generation: 1, PresentedHash: presented, ClientID: "client", Resource: "resource", PolicyDenied: true}
 		if result, err := store.RotateFamily(ctx, denial); err != nil || result.Outcome != tokenstate.Invalid {
 			t.Fatalf("unpublished or unknown token revoked family: %+v %v", result, err)
 		}
 	}
-	bound, grant, err := store.ReadRefreshGrant(ctx, tokenstate.RefreshBinding{FamilyID: id, PresentedHash: current, ClientID: "client"})
+	bound, grant, err := store.ReadRefreshGrant(ctx, tokenstate.RefreshBinding{FamilyID: id, Generation: 1, PresentedHash: current, ClientID: "client"})
 	if err != nil || bound != "resource" || string(grant) != "grant" {
 		t.Fatalf("current token binding: %q %q %v", bound, grant, err)
 	}
-	denial := tokenstate.Rotation{FamilyID: id, PresentedHash: current, ClientID: "client", Resource: bound, PolicyDenied: true}
+	denial := tokenstate.Rotation{FamilyID: id, Generation: 1, PresentedHash: current, ClientID: "client", Resource: bound, PolicyDenied: true}
 	if result, err := store.RotateFamily(ctx, denial); err != nil || result.Outcome != tokenstate.PolicyRevoked {
 		t.Fatalf("policy revocation: %+v %v", result, err)
 	}
 	confirmed, err := confirmRotationScript.Run(ctx, store.client,
-		[]string{keys[0], keys[2], keys[3], keys[4]}, current, next).Int()
+		keys, familyFingerprint(current), familyFingerprint(next), 1, time.Minute.Milliseconds()).Int()
 	if err != nil || confirmed != 0 {
 		t.Fatalf("revoked stage published: %d %v", confirmed, err)
 	}
