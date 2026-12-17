@@ -35,7 +35,7 @@ func newFamilyFixture(t *testing.T) familyFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	initialRefresh, err := newRefreshToken(familyID)
+	initialRefresh, err := server.issueRefreshToken(familyID, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func newFamilyFixture(t *testing.T) familyFixture {
 	if err := server.families.CreateFamily(context.Background(), tokenstate.Initial{
 		FamilyID: familyID, ClientID: id, Resource: resource,
 		RefreshHash: fingerprint(initialRefresh), AccessHash: fingerprint(access),
-		Grant: encoded, FamilyTTL: refreshTTL, AccessTTL: accessTTL,
+		Grant: encoded, FamilyTTL: server.refreshIdleTTL, AccessTTL: accessTTL,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -101,9 +101,9 @@ func TestFamilyRotationAndReplayRevokesAllAccess(t *testing.T) {
 	if err := json.Unmarshal(rotated.Body.Bytes(), &next); err != nil {
 		t.Fatal(err)
 	}
-	nextID, ok := parseRefreshToken(next.Refresh)
-	if !ok || nextID != fixture.familyID || !secret(next.Access) {
-		t.Fatalf("rotated credentials invalid: %+v", next)
+	nextID, generation, ok := fixture.server.verifyRefreshToken(next.Refresh)
+	if !ok || nextID != fixture.familyID || generation != 2 || !secret(next.Access) {
+		t.Fatal("rotated credentials invalid")
 	}
 	if err := fixture.authenticate(next.Access); err != nil {
 		t.Fatalf("rotated access token rejected: %v", err)
@@ -156,7 +156,7 @@ func TestRefreshConcurrentReplaysRevokeFamily(t *testing.T) {
 
 func TestWrongClientAndResourceDoNotRevokeFamily(t *testing.T) {
 	fixture := newFamilyFixture(t)
-	next, err := newRefreshToken(fixture.familyID)
+	next, err := fixture.server.issueRefreshToken(fixture.familyID, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestWrongClientAndResourceDoNotRevokeFamily(t *testing.T) {
 		{fixture.clientID, "https://app.example.test/mcp"},
 	} {
 		result, err := fixture.server.families.RotateFamily(context.Background(), tokenstate.Rotation{
-			FamilyID: fixture.familyID, PresentedHash: fingerprint(fixture.refresh),
+			FamilyID: fixture.familyID, Generation: 1, PresentedHash: fingerprint(fixture.refresh),
 			NextHash: fingerprint(next), AccessHash: fingerprint(access),
 			ClientID: item.clientID, Resource: item.resource, AccessTTL: accessTTL,
 		})
@@ -227,7 +227,7 @@ func TestRefreshAfterAllowlistRemoval(t *testing.T) {
 	wrongClient.clientID = registeredClient(t, fixture.server)
 	wrongResource := fixture
 	wrongResource.resource = "https://app.example.test/mcp"
-	unknown, err := newRefreshToken(fixture.familyID)
+	unknown, err := fixture.server.issueRefreshToken(fixture.familyID, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,22 +341,37 @@ func TestRefreshStorageErrorDoesNotReturnCredentials(t *testing.T) {
 	}
 }
 
-func TestLegacyRefreshTokensAndUnknownFamilyDenied(t *testing.T) {
+func TestLegacyRefreshRejectedBeforeStateAccess(t *testing.T) {
 	fixture := newFamilyFixture(t)
-	if parsed, valid := parseRefreshToken(fixture.refresh); !valid || parsed != fixture.familyID {
-		t.Fatal("family-prefixed refresh token format invalid")
+	nonce, err := random()
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, token := range []string{"", fixture.access, "legacy", fixture.familyID + ".abc"} {
-		response := fixture.refreshCall(token)
-		if response.Code != http.StatusBadRequest {
-			t.Fatalf("invalid or legacy token accepted: %q status=%d", token, response.Code)
-		}
+	// Any limiter, client-store or family-store access panics in this request.
+	server := fixture.server
+	requestServer := *server
+	requestServer.limiter, requestServer.store, requestServer.families = nil, nil, nil
+	fixture.server = &requestServer
+	expectInvalidRefresh(t, fixture.refreshCall(fixture.familyID+"."+nonce))
+	fixture.server = server
+	if err := fixture.authenticate(fixture.access); err != nil {
+		t.Fatal("old-format refresh revoked the family")
+	}
+	if res := fixture.refreshCall(fixture.refresh); res.Code != http.StatusOK {
+		t.Fatalf("current refresh unusable after old-format request: %d", res.Code)
+	}
+}
+
+func TestMalformedRefreshAndUnknownFamilyDenied(t *testing.T) {
+	fixture := newFamilyFixture(t)
+	for _, token := range []string{"", fixture.access, fixture.familyID + ".abc"} {
+		expectInvalidRefresh(t, fixture.refreshCall(token))
 	}
 	otherFamily, err := random()
 	if err != nil {
 		t.Fatal(err)
 	}
-	unknown, err := newRefreshToken(otherFamily)
+	unknown, err := fixture.server.issueRefreshToken(otherFamily, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +383,7 @@ func TestLegacyRefreshTokensAndUnknownFamilyDenied(t *testing.T) {
 	}
 }
 
-func TestFamilyExpiresWithoutSlidingRenewal(t *testing.T) {
+func TestFamilyExpiresWithoutRefresh(t *testing.T) {
 	fixture := newFamilyFixture(t)
 	family, err := random()
 	if err != nil {
@@ -378,7 +393,7 @@ func TestFamilyExpiresWithoutSlidingRenewal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	refresh, err := newRefreshToken(family)
+	refresh, err := fixture.server.issueRefreshToken(family, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +415,7 @@ func TestFamilyExpiresWithoutSlidingRenewal(t *testing.T) {
 	time.Sleep(40 * time.Millisecond)
 	active, err := fixture.server.families.FamilyActive(context.Background(), family)
 	if err != nil || active {
-		t.Fatalf("expired absolute family remained active: %v %v", active, err)
+		t.Fatalf("expired idle family remained active: %v %v", active, err)
 	}
 }
 

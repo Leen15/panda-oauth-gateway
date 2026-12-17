@@ -27,6 +27,8 @@ type integrationStore struct {
 	indexes map[string]map[string]bool
 }
 
+const testMCPSharedSecret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+
 func (m *integrationStore) Allow(_ context.Context, key string, limit int, _ time.Duration) (bool, error) {
 	m.Lock()
 	defer m.Unlock()
@@ -179,8 +181,9 @@ func TestMCPAuthenticationAndToolEnforcement(t *testing.T) {
 		t.Fatal(err)
 	}
 	mcpAuth, err := mcpoauth.New(mcpoauth.Config{
-		Issuer: "https://authenticate.example.test",
-		Routes: []routing.Route{route}, Provider: provider, Store: store, Families: families,
+		SharedSecret: testMCPSharedSecret,
+		Issuer:       "https://authenticate.example.test",
+		Routes:       []routing.Route{route}, Provider: provider, Store: store, Families: families,
 	})
 	if err != nil {
 		t.Fatal(err)

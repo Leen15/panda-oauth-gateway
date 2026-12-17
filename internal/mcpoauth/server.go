@@ -24,12 +24,11 @@ import (
 )
 
 const (
-	scope      = "mcp:tools"
-	prefix     = "panda:mcp:"
-	codeTTL    = 2 * time.Minute
-	accessTTL  = 15 * time.Minute
-	refreshTTL = 30 * 24 * time.Hour
-	flowTTL    = 10 * time.Minute
+	scope     = "mcp:tools"
+	prefix    = "panda:mcp:"
+	codeTTL   = 2 * time.Minute
+	accessTTL = 15 * time.Minute
+	flowTTL   = 10 * time.Minute
 )
 
 // RateLimiter atomically limits requests across all gateway replicas.
@@ -54,6 +53,8 @@ type Config struct {
 	DCRDisabled          bool
 	DCRMaxRegistrations  int
 	RefreshReplayGrace   time.Duration
+	RefreshIdleTTL       time.Duration
+	SharedSecret         string
 }
 type Server struct {
 	issuer               *url.URL
@@ -67,6 +68,8 @@ type Server struct {
 	dcrDisabled          bool
 	dcrMaxRegistrations  int
 	refreshReplayGrace   time.Duration
+	refreshIdleTTL       time.Duration
+	refreshMACKey        []byte
 	limiter              RateLimiter
 }
 
@@ -136,12 +139,24 @@ func New(cfg Config) (*Server, error) {
 	if cfg.DCRMaxRegistrations < 0 {
 		return nil, errors.New("OAuth requires a positive dynamic registration limit")
 	}
+	refreshMACKey, err := deriveRefreshMACKey(cfg.SharedSecret)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.RefreshIdleTTL == 0 {
+		cfg.RefreshIdleTTL = config.DefaultMCPRefreshIdleTTL
+	}
+	if cfg.RefreshIdleTTL < time.Millisecond {
+		return nil, errors.New("MCP refresh idle TTL must be at least 1ms")
+	}
 	return &Server{
 		issuer: issuer, routes: cfg.Routes, store: cfg.Store, families: cfg.Families,
 		provider: cfg.Provider, secure: issuer.Scheme == "https", cimd: newCIMDFetcher(),
 		allowedClientDomains: append([]string(nil), cfg.AllowedClientDomains...),
 		dcrDisabled:          cfg.DCRDisabled, dcrMaxRegistrations: cfg.DCRMaxRegistrations,
 		refreshReplayGrace: cfg.RefreshReplayGrace, limiter: limiter,
+		refreshIdleTTL: cfg.RefreshIdleTTL.Truncate(time.Millisecond),
+		refreshMACKey:  refreshMACKey,
 	}, nil
 }
 func (s *Server) OnIssuer(r *http.Request) bool { return r.Host == s.issuer.Host }

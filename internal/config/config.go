@@ -11,7 +11,10 @@ import (
 	"time"
 )
 
-const DefaultDCRMaxRegistrations = 10_000
+const (
+	DefaultDCRMaxRegistrations = 10_000
+	DefaultMCPRefreshIdleTTL   = 720 * time.Hour
+)
 
 type ValkeyConfig struct {
 	Mode               string
@@ -42,6 +45,7 @@ type Config struct {
 	MCPDCRDisabled              bool
 	MCPDCRMaxRegistrations      int
 	MCPRefreshReplayGrace       time.Duration
+	MCPRefreshIdleTTL           time.Duration
 	BrowserSessionTTL           time.Duration
 	Valkey                      ValkeyConfig
 }
@@ -99,6 +103,12 @@ func FromEnv() (Config, error) {
 		return Config{}, errors.New("MCP_REFRESH_REPLAY_GRACE must be between 0 and 1h")
 	}
 	cfg.MCPRefreshReplayGrace = grace
+	cfg.MCPRefreshIdleTTL, err = time.ParseDuration(env("MCP_REFRESH_IDLE_TTL", DefaultMCPRefreshIdleTTL.String()))
+	if err != nil || cfg.MCPRefreshIdleTTL < time.Millisecond {
+		return Config{}, errors.New("MCP_REFRESH_IDLE_TTL must be a Go duration of at least 1ms")
+	}
+	// Align the configured window and the advertised lifetime with Valkey's resolution.
+	cfg.MCPRefreshIdleTTL = cfg.MCPRefreshIdleTTL.Truncate(time.Millisecond)
 	cfg.BrowserSessionTTL, err = time.ParseDuration(env("GATEWAY_BROWSER_SESSION_TTL", "8h"))
 	if err != nil || cfg.BrowserSessionTTL < 5*time.Minute || cfg.BrowserSessionTTL > 90*24*time.Hour {
 		return Config{}, errors.New("GATEWAY_BROWSER_SESSION_TTL must be a Go duration between 5m and 2160h")
@@ -110,6 +120,9 @@ func FromEnv() (Config, error) {
 	}
 	if (cfg.GoogleClientID == "") != (cfg.GoogleClientSecret == "") {
 		return Config{}, errors.New("GOOGLE_OIDC_CLIENT_ID and GOOGLE_OIDC_CLIENT_SECRET must be configured together")
+	}
+	if cfg.GoogleEnabled() && cfg.IdentitySharedSecret == "" {
+		return Config{}, errors.New("GATEWAY_SHARED_SECRET is required when MCP OAuth is enabled")
 	}
 	cfg.Valkey.Timeout, err = time.ParseDuration(env("VALKEY_TIMEOUT", "2s"))
 	if err != nil || cfg.Valkey.Timeout <= 0 {

@@ -59,7 +59,7 @@ func TestMCPDenialLogs(t *testing.T) {
 				t.Fatal(err)
 			}
 			store := &integrationStore{values: map[string][]byte{}}
-			auth, err := mcpoauth.New(mcpoauth.Config{Issuer: "https://authenticate.example.test", Routes: []routing.Route{route}, Provider: integrationGoogle{}, Store: store, Families: families})
+			auth, err := mcpoauth.New(mcpoauth.Config{SharedSecret: testMCPSharedSecret, Issuer: "https://authenticate.example.test", Routes: []routing.Route{route}, Provider: integrationGoogle{}, Store: store, Families: families})
 			if err != nil {
 				t.Fatal(err)
 			}

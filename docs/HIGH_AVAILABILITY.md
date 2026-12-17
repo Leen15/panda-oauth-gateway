@@ -1,6 +1,6 @@
 # High availability
 
-Panda OAuth Gateway is built to run as several identical replicas in front of a replicated Valkey. Any replica can serve any request, so you can lose a node, roll out a new version or restart a pod without signing users out or breaking MCP clients.
+Panda OAuth Gateway is built to run as several identical replicas in front of a replicated Valkey. Replicas running the same version and configuration can serve the same requests, so you can lose a node or restart a pod without interrupting clients. See the [upgrade note](REFRESH_TOKEN_FAMILIES.md#upgrade-and-configure-idle-expiry) for the MCP refresh-token format change.
 
 This guide explains what makes that work and how to deploy it.
 
@@ -15,7 +15,7 @@ The gateway process keeps no user state in memory. Everything that must survive 
 Everything that must be identical across replicas comes from configuration:
 
 - the route file and environment variables;
-- `GATEWAY_SHARED_SECRET`, from which the identity-JWT signing keys are derived. Every replica therefore signs with the same keys and publishes the same JWKS. Session cookies are opaque references to records in Valkey, so any replica can validate them.
+- `GATEWAY_SHARED_SECRET`, from which the identity-JWT signing keys and the MCP refresh-token MAC key are derived. Every replica therefore signs with the same keys and publishes the same JWKS. Session cookies are opaque references to records in Valkey, so any replica can validate them.
 
 The only per-replica data is a small cache of MCP client metadata documents, which is rebuilt on demand.
 

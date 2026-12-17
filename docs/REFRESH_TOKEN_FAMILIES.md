@@ -1,6 +1,6 @@
 # MCP OAuth refresh-token families
 
-This guide explains how Panda OAuth Gateway renews the credentials of Model Context Protocol (MCP) clients, why a client is sometimes asked to sign in again, and how to tune the one related setting, `MCP_REFRESH_REPLAY_GRACE`. Read it when you operate MCP routes, when users report unexpected sign-in prompts, or before running Valkey with Sentinel.
+This guide explains how Panda OAuth Gateway renews the credentials of Model Context Protocol (MCP) clients, why a client is sometimes asked to sign in again, and how to configure idle expiry and replay grace. Read it when you operate MCP routes, when users report unexpected sign-in prompts, or before running Valkey with Sentinel.
 
 ## What users and operators experience
 
@@ -10,7 +10,7 @@ In normal use this is invisible. A client is asked to sign in and consent again 
 
 | Cause | Why |
 | --- | --- |
-| 30 days have passed since the original sign-in | A family has a fixed 30-day lifetime. Refreshing does not extend it. |
+| The family has been idle for the configured window | Families expire after `MCP_REFRESH_IDLE_TTL` (default 30 days) without a refresh publication. |
 | An already-used refresh token was presented outside the grace rules below | The gateway treats it as possible token theft and revokes the whole family, including its access tokens. |
 | A refresh failed with 503 during a Valkey failover or replica problem | The new tokens may or may not have been saved, so the client cannot know which refresh token is current. |
 | Valkey data was lost | All families are gone. |
@@ -21,6 +21,14 @@ Wrong or random tokens, or a refresh token sent with a different client ID or re
 ## Before you start
 
 You need a working [MCP OAuth route](MCP_OAUTH.md) and an MCP client that refreshes tokens. Test replay and failover only on a disposable deployment: these tests deliberately invalidate credentials.
+
+## Upgrade and configure idle expiry
+
+When upgrading from the previous refresh-token format, existing MCP connectors receive `invalid_grant` on their next refresh and must consent again once. During a rolling upgrade, an old replica may briefly reject newly issued tokens. Existing family records expire in Valkey on their original schedule.
+
+MCP OAuth requires a stable `GATEWAY_SHARED_SECRET` shared by all replicas. The gateway derives the refresh MAC key with a dedicated label. Replacing the key invalidates tokens signed with the old key and requires fresh consent. Already-issued access tokens can still work until they expire, subject to family state and authorization checks.
+
+`MCP_REFRESH_IDLE_TTL` defaults to `720h`. It accepts Go durations of at least `1ms` and is stored in each family at millisecond resolution. Changing the setting affects new families.
 
 ## 1. Choose the replay grace
 
@@ -39,7 +47,7 @@ MCP_REFRESH_REPLAY_GRACE=15m
 | A shorter value, such as `2m` | Tolerates near-simultaneous refreshes, detects reuse sooner. |
 | `0` | Any reuse of a used refresh token revokes the family immediately. |
 
-**The trade-off:** if an attacker steals a refresh token and uses it first, the legitimate client's later attempt looks like a tolerated replay during the grace window. The theft goes undetected and the attacker keeps working credentials until the family expires or is revoked.
+**The trade-off:** if an attacker steals a refresh token and uses it first, the legitimate client's later attempt looks like a tolerated replay during the grace window. The theft can go undetected. A stolen token can sustain rotation indefinitely if its holder publishes a refresh before each idle expiry. Reuse detection, family revocation and route allowlist checks mitigate this risk.
 
 **Recommendation:** keep the default for typical MCP clients, where spurious sign-outs are the more common problem. Use `0` or a few minutes when stolen refresh tokens are a bigger concern than occasional re-authorization, and you have checked that your clients do not refresh in parallel. The gateway reads the value at startup, so restart it after changing it. An invalid value (negative, malformed or above `1h`) stops the gateway from starting.
 
@@ -63,7 +71,7 @@ Token issuance, replays and policy denials are logged with the request ID, clien
 | --- | --- |
 | Users of one client are signed out after a few minutes or hours | Look for `oauth_refresh_replay_revoked`. Older-token replays mean the client reuses stale tokens; latest-token replays mean the grace window is too short. |
 | Token requests return 503 while `/readyz` is 200 | In Sentinel mode, check replica health and Sentinel majority. Readiness only checks a Valkey PING. |
-| The gateway refuses to start | Check `MCP_REFRESH_REPLAY_GRACE`, `VALKEY_REFRESH_MIN_REPLICA_ACKS`, `VALKEY_REFRESH_REPLICA_ACK_TIMEOUT` and `VALKEY_TIMEOUT` against the limits in the reference below. |
+| The gateway refuses to start | Check `MCP_REFRESH_IDLE_TTL`, `GATEWAY_SHARED_SECRET`, `MCP_REFRESH_REPLAY_GRACE`, `VALKEY_REFRESH_MIN_REPLICA_ACKS`, `VALKEY_REFRESH_REPLICA_ACK_TIMEOUT` and `VALKEY_TIMEOUT` against the limits in the reference below. |
 | Everyone must reauthorize after a Valkey restore | Expected. Restoring a stale backup could also revive revoked tokens, so prefer an empty store. |
 
 ## Reference
@@ -73,8 +81,9 @@ Token issuance, replays and policy denials are logged with the request ID, clien
 The gateway uses refresh-token rotation with reuse detection, as required for public clients by the [OAuth 2.0 Security Best Current Practice (RFC 9700, section 4.14)](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14).
 
 - Each authorization code creates a new family bound to one client, one MCP resource and one verified Google identity.
-- A refresh token is a random 43-character family ID, a dot, and a second random 43-character secret. The family ID alone grants nothing.
-- Access tokens are random 43-character opaque values, valid up to 15 minutes and never beyond the family's remaining lifetime. Every request also checks that the family is still active.
+- A refresh token is an opaque versioned base64url value containing a family ID, generation, random nonce and HMAC-SHA-256. The gateway checks the MAC in constant time before accessing Valkey.
+- The initial publication starts the idle window. Each successor publication renews it atomically, with no absolute time limit. Tool calls, staged attempts, pre-publication failures and replays never extend it.
+- Access tokens are random 43-character opaque values. The access TTL and the reported `expires_in` are capped by the lesser of 15 minutes and the renewed family TTL. Every request also checks that the family is still active.
 - Only SHA-256 fingerprints of tokens are stored. No raw token is persisted.
 - Only the immediately previous token is eligible for the grace window. Repeated replays do not restart it. Older tokens, or a replay after the window, revoke the family.
 - When the client omits `resource` on refresh, the family's original resource is used.
@@ -83,18 +92,16 @@ The gateway uses refresh-token rotation with reuse detection, as required for pu
 
 ### Atomic state in Valkey
 
-Each family is a Valkey hash plus fingerprint index keys. Creation and rotation run as Lua scripts, so each step is atomic on the primary.
+Each family stores a constant-size reuse index in its Valkey hash under the family TTL. The index contains the generation, binary SHA-256 fingerprints of the current and previous tokens, and the previous token's use timestamp. Creation and rotation run as Lua scripts, so each step is atomic on the primary.
 
 Before rotating, the gateway reads the grant for the verified refresh fingerprint and checks the current route allowlist. On denial, the mutation rechecks the fingerprint and bindings and revokes the family if the token is still current. Revocation prevents any pending pair from being published. If another rotation has already spent the token, the usual replay rules apply. Storage failures return HTTP 503 `temporarily_unavailable`.
 
 A rotation:
 
-1. Checks that the presented token belongs to the named family, with the same client and resource, and that the family is active.
-2. If the token is not the current one, applies the grace rules using Valkey's own clock, then either answers with a tolerated replay (no writes) or revokes the family.
-3. Writes the successor tokens with lifetimes capped by the family's expiry. With replica acknowledgments or Sentinel quorum enabled, it first **stages** them: staged tokens cannot yet be used.
-4. After the acknowledgment and quorum checks pass, a second script **publishes** the staged pair, but only if that exact stage is still pending for the current token. A newer concurrent attempt replaces an older stage.
-
-At publication the family records the previous token, its successor and the time of use; these drive the grace check. Families created by older gateway versions without this data never qualify for grace and are revoked on replay.
+1. Checks the client, resource, activity and remaining TTL. A token claiming the current generation must match its fingerprint exactly. Future generations and mismatched current fingerprints are rejected without revocation.
+2. Applies reuse detection to authenticated older tokens. Only an exact match for the immediately previous token can qualify for grace, measured from publication using Valkey's clock. A tolerated replay makes no writes.
+3. With replica acknowledgments or Sentinel quorum enabled, stages the proposed pair under the remaining TTL. Staged credentials cannot authorize requests, and a concurrent attempt can replace the stage.
+4. Publishes only the matching stage for the still-current token, or publishes directly when neither staging check is enabled. Publication updates the current token and replay metadata, advances the generation, and renews the family and new access TTLs in one operation.
 
 ### Sentinel quorum and replica acknowledgments
 
@@ -111,7 +118,7 @@ With acknowledgments enabled, `VALKEY_TIMEOUT` must exceed the acknowledgment ti
 
 - Not enough replicas confirming means 503 `temporarily_unavailable` and no tokens in the response.
 - A failure while staging leaves the old refresh token valid: the client can retry later.
-- A failure after publication can leave a rotation saved that the client never received. The client must reauthorize.
+- A failure after publication can return 503 even though the primary saved the rotation and renewed the idle window. Publication and the later replica or quorum checks cannot be a single atomic operation. The client must reauthorize.
 - Valkey commands are never retried automatically, so a script is never silently run twice. There is no forced promotion and no silent downgrade to fewer acknowledgments.
 
 ### Limits

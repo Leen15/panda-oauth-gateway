@@ -2,32 +2,13 @@ package mcpoauth
 
 import (
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Leen15/panda-oauth-gateway/internal/tokenstate"
 )
-
-func newRefreshToken(familyID string) (string, error) {
-	if !secret(familyID) {
-		return "", errors.New("invalid refresh family ID")
-	}
-	nonce, err := random()
-	if err != nil {
-		return "", err
-	}
-	return familyID + "." + nonce, nil
-}
-
-func parseRefreshToken(token string) (string, bool) {
-	if len(token) != 87 || token[43] != '.' {
-		return "", false
-	}
-	familyID, nonce := token[:43], token[44:]
-	return familyID, secret(familyID) && secret(nonce)
-}
 
 func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 	if !s.OnIssuer(r) {
@@ -47,7 +28,20 @@ func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusUnauthorized, "invalid_client")
 		return
 	}
+	grantType := r.PostForm.Get("grant_type")
 	clientID := r.PostForm.Get("client_id")
+	binding := tokenstate.RefreshBinding{ClientID: clientID}
+	if grantType == "refresh_token" {
+		presented := r.PostForm.Get("refresh_token")
+		familyID, generation, valid := s.verifyRefreshToken(presented)
+		if !valid {
+			oauthError(w, http.StatusBadRequest, "invalid_grant")
+			return
+		}
+		binding.FamilyID = familyID
+		binding.Generation = generation
+		binding.PresentedHash = fingerprint(presented)
+	}
 	if !s.limitOAuth(w, r, "token", clientID) {
 		return
 	}
@@ -64,7 +58,6 @@ func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	grantType := r.PostForm.Get("grant_type")
 	requestedResource := r.PostForm["resource"]
 	var resource string
 	if len(requestedResource) != 0 || grantType == "authorization_code" {
@@ -105,7 +98,8 @@ func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 			oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
 			return
 		}
-		refresh, err := newRefreshToken(familyID)
+		tokenTTL := min(accessTTL, s.refreshIdleTTL)
+		refresh, err := s.issueRefreshToken(familyID, 1)
 		if err != nil {
 			oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
 			return
@@ -120,7 +114,7 @@ func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 			FamilyID: familyID, RefreshHash: fingerprint(refresh),
 			AccessHash: fingerprint(access), ClientID: clientID,
 			Resource: resource, Grant: payload,
-			FamilyTTL: refreshTTL, AccessTTL: accessTTL,
+			FamilyTTL: s.refreshIdleTTL, AccessTTL: tokenTTL,
 		})
 		if err != nil {
 			oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
@@ -128,28 +122,20 @@ func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 		}
 		s.renewRegistration(w, r, record)
 		auditOAuth(w, r, "oauth_token_issued", record)
-		s.tokenResponse(w, access, refresh)
+		s.tokenResponse(w, access, refresh, tokenTTL)
 
 	case "refresh_token":
-		s.refreshToken(w, r, clientID, resource)
+		binding.Resource = resource
+		s.refreshToken(w, r, binding)
 
 	default:
 		oauthError(w, http.StatusBadRequest, "unsupported_grant_type")
 	}
 }
 
-func (s *Server) refreshToken(w http.ResponseWriter, r *http.Request, clientID, resource string) {
-	presented := r.PostForm.Get("refresh_token")
-	familyID, valid := parseRefreshToken(presented)
-	if !valid {
-		oauthError(w, http.StatusBadRequest, "invalid_grant")
-		return
-	}
+func (s *Server) refreshToken(w http.ResponseWriter, r *http.Request, binding tokenstate.RefreshBinding) {
 	ctx := r.Context()
-	presentedHash := fingerprint(presented)
-	bound, payload, err := s.families.ReadRefreshGrant(ctx, tokenstate.RefreshBinding{
-		FamilyID: familyID, PresentedHash: presentedHash, ClientID: clientID, Resource: resource,
-	})
+	bound, payload, err := s.families.ReadRefreshGrant(ctx, binding)
 	if err != nil {
 		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
 		return
@@ -159,26 +145,27 @@ func (s *Server) refreshToken(w http.ResponseWriter, r *http.Request, clientID, 
 		return
 	}
 	var record grant
-	if json.Unmarshal(payload, &record) != nil || record.FamilyID != familyID ||
-		record.ClientID != clientID || record.Resource != bound {
+	if json.Unmarshal(payload, &record) != nil || record.FamilyID != binding.FamilyID ||
+		record.ClientID != binding.ClientID || record.Resource != bound {
 		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
 		return
 	}
 
 	rotation := tokenstate.Rotation{
-		FamilyID: familyID, PresentedHash: presentedHash, ClientID: clientID, Resource: bound,
+		FamilyID: binding.FamilyID, Generation: binding.Generation, PresentedHash: binding.PresentedHash,
+		ClientID: binding.ClientID, Resource: bound,
 		AccessTTL: accessTTL, ReplayGrace: s.refreshReplayGrace, PolicyDenied: !s.validGrant(record),
 	}
 	var access, next string
 	if rotation.PolicyDenied {
 		auditOAuth(w, r, "oauth_refresh_policy_denied", record)
-	} else {
+	} else if binding.Generation < tokenstate.MaxGeneration {
 		access, err = random()
 		if err != nil {
 			oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
 			return
 		}
-		next, err = newRefreshToken(familyID)
+		next, err = s.issueRefreshToken(binding.FamilyID, binding.Generation+1)
 		if err != nil {
 			oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
 			return
@@ -203,7 +190,7 @@ func (s *Server) refreshToken(w http.ResponseWriter, r *http.Request, clientID, 
 	}
 	s.renewRegistration(w, r, record)
 	auditOAuth(w, r, "oauth_token_refreshed", record)
-	s.tokenResponse(w, access, next)
+	s.tokenResponse(w, access, next, result.AccessTTL)
 }
 
 func auditOAuth(w http.ResponseWriter, r *http.Request, event string, record grant) {
@@ -217,10 +204,10 @@ func (s *Server) validGrant(record grant) bool {
 		record.ClientID != "" && containsEmail(route.AllowedEmails, record.Email)
 }
 
-func (s *Server) tokenResponse(w http.ResponseWriter, access, refresh string) {
+func (s *Server) tokenResponse(w http.ResponseWriter, access, refresh string, ttl time.Duration) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"access_token": access, "refresh_token": refresh,
-		"token_type": "Bearer", "expires_in": int(accessTTL.Seconds()), "scope": scope,
+		"token_type": "Bearer", "expires_in": int(ttl / time.Second), "scope": scope,
 	})
 }
 
