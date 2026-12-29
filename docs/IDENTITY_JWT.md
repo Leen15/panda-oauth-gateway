@@ -60,7 +60,7 @@ Restart the gateway (a rolling restart with several replicas). If the route need
 | `identity_algorithm` | no | `EdDSA` | `EdDSA` or `ES256`. |
 | `identity_issuer` | no | `GATEWAY_PUBLIC_URL` | Overrides the `iss` claim with a bare identifier such as `issuer.example.com` (no scheme, path or `/`). |
 
-Works on `browser` and `mcp` routes. `public_health` routes cannot send identity because they have no user.
+Works on `browser` and `mcp` routes. `public` and `public_health` routes cannot send identity because they have no user.
 
 ## 2. Check the published keys
 

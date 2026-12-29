@@ -204,6 +204,11 @@ func NewHandlerWithOptions(store Pinger, options Options) (http.Handler, error) 
 			proxies[route.Host+"\x00"+route.PathPrefix].ServeHTTP(writer, request)
 			return
 		}
+		// The upstream authenticates public routes itself, so Authorization passes through.
+		if route.Mode == "public" {
+			proxies[route.Host+"\x00"+route.PathPrefix].ServeHTTP(writer, request)
+			return
+		}
 		forwardAuthenticated := func(principal policy.Principal) {
 			if route.IdentityAudience != "" {
 				if principal.Subject == "" {
