@@ -10,6 +10,7 @@ A route ties a public **hostname + path prefix** to one private **upstream** ser
 | --- | --- | --- |
 | `browser` | People using a web app | Gateway session cookie, created by Google sign-in ([Browser OIDC](BROWSER_OIDC.md)) |
 | `mcp` | AI clients calling an MCP server | OAuth bearer token issued by the gateway for this exact resource ([MCP OAuth](MCP_OAUTH.md)) |
+| `public` | Webhooks, or APIs with their own authentication | None. Every method and subpath reaches the upstream |
 | `public_health` | Monitoring | None. One exact path, `GET`/`HEAD` only |
 
 Authenticated routes also carry an **email allowlist**: only those Google accounts get through. A browser session never works on an MCP route and a bearer token never works on a browser route, so a browser app and an MCP endpoint on the same host need two separate routes.
@@ -89,9 +90,24 @@ The gateway rejects unknown fields, so a typo in a field name fails startup inst
 | `host` | string | yes | | Public hostname. Lowercase DNS name, up to 253 characters, no wildcard, no port. |
 | `path_prefix` | string | yes | | Absolute, canonical path, such as `/`, `/api` or `/mcp/default/`. No `..`, `//`, `?` or `#`. See [matching rules](#how-requests-are-matched). |
 | `upstream` | string | yes | | Origin of the private service: `http://` or `https://`, host and optional port only. No path (not even a trailing `/`), query, fragment or `user:password@`. The request path and query are forwarded unchanged. |
-| `mode` | string | yes | | `browser`, `mcp` or `public_health`. |
-| `allowed_emails` | array of strings | yes for `browser` and `mcp`; forbidden for `public_health` | | Google accounts allowed on this route. Non-empty, plain lowercase addresses (`alice@example.com`, not `Alice <alice@example.com>`). Only verified Google emails are compared. |
+| `mode` | string | yes | | `browser`, `mcp`, `public` or `public_health`. |
+| `allowed_emails` | array of strings | yes for `browser` and `mcp`; forbidden for `public` and `public_health` | | Google accounts allowed on this route. Non-empty, plain lowercase addresses (`alice@example.com`, not `Alice <alice@example.com>`). Only verified Google emails are compared. |
 | `preserve_host` | boolean | no | `false` | `false` sends the upstream's own host in the `Host` header. `true` sends the public hostname, which apps that build absolute URLs or check the host usually need. |
+
+### Public routes
+
+A `public` route forwards every request under its prefix without authentication. Use it only for endpoints that check callers themselves, such as webhooks or an app's own OAuth and API endpoints. The client's `Authorization` header reaches the upstream unchanged; client-sent identity headers and gateway cookies are still removed.
+
+Keep the prefix as narrow as possible and protect the rest of the host with a `browser` route:
+
+```json
+{
+  "host": "app.example.com",
+  "path_prefix": "/webhook",
+  "upstream": "http://app:3000",
+  "mode": "public"
+}
+```
 
 ### MCP fields (only valid with `"mode": "mcp"`)
 
@@ -118,7 +134,7 @@ The three optional identity fields require `identity_audience`. If a route asks 
 
 - One JSON document, at most 1 MiB.
 - Each `host` + `path_prefix` pair may appear only once. `/api` and `/api/` count as different prefixes.
-- `public_health` routes cannot use `/` as the path and cannot carry emails, MCP or identity fields.
+- `public` and `public_health` routes cannot use `/` as the path and cannot carry emails, MCP or identity fields.
 - The hostname `panda-probe.invalid` is reserved for the gateway's own health probes.
 - If no routes are configured (empty array or no `GATEWAY_ROUTES_FILE`), application requests return `503`.
 
@@ -128,7 +144,7 @@ The three optional identity fields require `identity_audience`. If a route asks 
 2. **Gateway endpoints first.** A few paths are handled by the gateway itself and never reach a route (see [reserved paths](#reserved-paths)).
 3. **Host.** The `Host` header is compared, without port, to the configured `host` values. `X-Forwarded-Host` is never used for matching. Mixed-case hostnames return `404`.
 4. **Longest prefix wins.** Among the routes for that host, the longest matching `path_prefix` is chosen. A `public_health` route matches only its exact path.
-5. **Authentication.** Session cookie for `browser`, bearer token for `mcp`, nothing for `public_health`.
+5. **Authentication.** Session cookie for `browser`, bearer token for `mcp`, nothing for `public` and `public_health`.
 6. **Allowlist**, then the MCP tool policy on `mcp` routes.
 7. **Forward** to the route's upstream.
 

@@ -88,8 +88,11 @@ func Validate(routes []Route) error {
 		if route.PathPrefix == "" || route.PathPrefix[0] != '/' || strings.Contains(route.PathPrefix, "?") || strings.Contains(route.PathPrefix, "#") || !cleanPath(route.PathPrefix) {
 			return fmt.Errorf("route %d: path_prefix must be a canonical absolute path", i)
 		}
-		if route.Mode != "browser" && route.Mode != "mcp" && route.Mode != "public_health" {
+		if route.Mode != "browser" && route.Mode != "mcp" && route.Mode != "public" && route.Mode != "public_health" {
 			return fmt.Errorf("route %d: invalid mode", i)
+		}
+		if route.Mode == "public" && (route.PathPrefix == "/" || len(route.AllowedEmails) != 0) {
+			return fmt.Errorf("route %d: public requires a path_prefix other than / and no allowed_emails", i)
 		}
 		if route.Mode == "public_health" {
 			if route.PathPrefix == "/" || route.IdentityAudience != "" || route.IdentityHeader != "" ||
@@ -125,7 +128,7 @@ func Validate(routes []Route) error {
 			seenTools[strings.ToLower(tool)] = true
 		}
 		if route.IdentityAudience != "" {
-			if route.Mode == "public_health" || len(route.IdentityAudience) > 255 ||
+			if route.Mode == "public" || route.Mode == "public_health" || len(route.IdentityAudience) > 255 ||
 				strings.TrimSpace(route.IdentityAudience) != route.IdentityAudience ||
 				strings.ContainsAny(route.IdentityAudience, " \t\n\r") {
 				return fmt.Errorf("route %d: identity_audience must be a nonempty whitespace-free identifier", i)
@@ -148,7 +151,7 @@ func Validate(routes []Route) error {
 				return fmt.Errorf("route %d: invalid identity issuer", i)
 			}
 		}
-		if route.Mode != "public_health" && len(route.AllowedEmails) == 0 {
+		if route.Mode != "public" && route.Mode != "public_health" && len(route.AllowedEmails) == 0 {
 			return fmt.Errorf("route %d: allowed_emails cannot be empty", i)
 		}
 		for _, email := range route.AllowedEmails {
